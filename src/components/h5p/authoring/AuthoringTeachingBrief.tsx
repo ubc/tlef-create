@@ -1,3 +1,4 @@
+import { Pause, Pencil } from 'lucide-react';
 import type { AuthoringTeachingBrief as TeachingBrief } from '../../../services/api';
 
 export interface ObjectiveEdit {
@@ -34,6 +35,7 @@ const classifications: Record<TeachingBrief['materials'][number]['classification
   'reference-reading': 'Reference reading', mixed: 'Mixed material', unknown: 'Not classified'
 };
 const basisLabels = { metadata: 'Inferred from file details', 'text-excerpts': 'Inferred from sampled text', uncertain: 'Classification uncertain' };
+const assumptionLabels: Record<string, string> = { audience: 'Audience', purpose: 'Purpose', difficulty: 'Difficulty' };
 const coverageLabels = { sampled: 'Sampled source excerpts', 'instructor-brief': 'Instructor teaching brief', 'not-read': 'Source text not read' };
 
 export default function AuthoringTeachingBrief({ brief, objectives, active, disabled, objectiveEdit, objectiveEditStale, assumptionEdit,
@@ -64,16 +66,24 @@ export default function AuthoringTeachingBrief({ brief, objectives, active, disa
         <div className="authoring-brief-actions"><button type="button" className="btn btn-primary" disabled={disabled || active || objectiveEditStale || !validObjectives} onClick={onSaveObjectives}>Save objectives</button>
           <button type="button" className="authoring-quiet" disabled={disabled || active} onClick={onCancelEdit}>Cancel edits</button></div>
       </div> : <><ol>{objectives.map(item => <li key={item.id}>{item.text}</li>)}</ol><div className="authoring-brief-actions">
-        <button type="button" className="authoring-quiet" disabled={disabled || !!assumptionEdit} onClick={onEditObjectives}>{active ? 'Pause and edit' : 'Edit learning objectives'}</button></div></>}
+        <button type="button" className="authoring-brief-button" disabled={disabled || !!assumptionEdit} onClick={onEditObjectives}
+          aria-label={active ? 'Pause and edit' : 'Edit learning objectives'} title={active ? 'Stop the running task, then edit these objectives' : undefined}>
+          {active ? <Pause size={12} /> : <Pencil size={12} />}{active ? 'Pause and edit' : 'Edit objectives'}</button></div></>}
     </div>}
-    {!!brief.assumptions.length && <details className="authoring-brief-assumptions" open={!!assumptionEdit}><summary>Teaching assumptions · {brief.assumptions.length}</summary>
-      {assumptionEdit ? <div className="authoring-brief-editor">{assumptionEdit.items.map(item => <label key={item.key}><span>{item.key}</span>
+    {/* The choices CREATE made on the instructor's behalf stay visible, so a
+        default audience or difficulty is never silently baked into the questions. */}
+    {!!brief.assumptions.length && <div className="authoring-brief-assumptions">
+      <div className="authoring-brief-assumptions-head"><span>Teaching assumptions · {brief.assumptions.length}</span>
+        {!assumptionEdit && <button type="button" className="authoring-brief-button" disabled={disabled || active || !!objectiveEdit} onClick={onEditAssumptions}
+          aria-label="Edit teaching assumptions" title={active ? 'Available when the current task finishes' : undefined}><Pencil size={12} />Change</button>}</div>
+      {assumptionEdit ? <div className="authoring-brief-editor">{assumptionEdit.items.map(item => <label key={item.key}><span>{assumptionLabels[item.key] || item.key}</span>
         <input aria-label={`Edit teaching assumption ${item.key}`} value={item.value} maxLength={500} disabled={disabled || active}
           onChange={event => onChangeAssumption(item.key, event.target.value)} /></label>)}
         <div className="authoring-brief-actions"><button type="button" className="btn btn-primary" disabled={disabled || active || !validAssumptions} onClick={onSaveAssumptions}>Save teaching assumptions</button>
           <button type="button" className="authoring-quiet" disabled={disabled || active} onClick={onCancelEdit}>Cancel edits</button></div></div>
-        : <><dl>{brief.assumptions.map(item => <div key={item.key}><dt>{item.key}</dt><dd>{item.value}<small>{item.provenance === 'default' ? 'Default assumption' : 'Inferred assumption'}{item.reason ? ` · ${item.reason}` : ''}</small></dd></div>)}</dl>
-          <button type="button" className="authoring-quiet" disabled={disabled || active || !!objectiveEdit} onClick={onEditAssumptions}>Edit teaching assumptions</button></>}
-    </details>}
+        : <ul className="authoring-assumption-chips">{brief.assumptions.map(item => <li key={item.key} title={item.reason || undefined}>
+          <span>{assumptionLabels[item.key] || item.key}</span><strong>{item.value}</strong>
+          <small>{item.provenance === 'default' ? 'Default assumption' : 'Inferred assumption'}</small></li>)}</ul>}
+    </div>}
   </section>;
 }

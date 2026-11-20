@@ -650,7 +650,8 @@ async function perform(run, session, guard, checkpoint, signal) {
       const assistant = await createAssistantSession(user, { requestId: `authoring-${id}-${digest({ courseId: session.courseId, materialIds: session.materialIds, objectiveIds: session.objectiveIds, instructions, workflowTarget }).slice(0, 12)}`, courseId: String(session.courseId),
         ...(session.quizId ? { quizId: String(session.quizId) } : {}), materialIds: session.materialIds.map(String), instructions,
         canonicalObjectives: session.materialIds.length > 0, promptBased: !session.materialIds.length, objectiveIds: (session.objectiveIds || []).map(String) },
-        { teachingRequirements: session.teachingRequirements, workflowTarget });
+        { teachingRequirements: session.teachingRequirements, workflowTarget,
+          continueAfterPlan: workflowTarget === 'questions' && session.workflow?.autoContinue === true });
       await guard();
       await patch({ assistantId: assistant.id, quizId: assistant.quizId, status: 'planning' });
       return false;

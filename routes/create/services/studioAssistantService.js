@@ -254,7 +254,9 @@ async function planSession(session, assertActive) {
   await assertActive(); await assertSources(session);
   const saved = await authoringOperation('save_plan', 'Save objectives and the proposed question plan', () => saveBlueprint(session, { objectives, plan }, before, assertActive));
   await patchActive(session, { ...saved, status: 'awaiting_approval', error: '', errorCode: '' },
-    event('approval', 'Learning objectives and the blueprint are saved in your course. Review or edit them, then approve question generation.'));
+    event('approval', session.continueAfterPlan
+      ? 'Learning objectives and the question plan are saved. Starting question generation.'
+      : 'Learning objectives and the blueprint are saved in your course. Review or edit them, then approve question generation.'));
 }
 
 async function saveFinalContent(session, user, document, quiz, assertActive) {
@@ -420,7 +422,7 @@ export async function createAssistantSession(user, body, internal = {}) {
     session = await Session.create({ ...draft, _id: id, requestId: body.requestId, requestHash,
       quizId: existingQuiz?._id || new mongoose.Types.ObjectId(), createdQuiz: !existingQuiz,
       quizName: existingQuiz?.name || `Studio learning object ${String(id).slice(-6)}`,
-      teachingRequirements: internal.teachingRequirements || updateTeachingRequirements(null, body.instructions, body.requestId), workflowTarget,
+      teachingRequirements: internal.teachingRequirements || updateTeachingRequirements(null, body.instructions, body.requestId), workflowTarget, continueAfterPlan: internal.continueAfterPlan === true,
       instructions: body.instructions.trim(), promptBased: body.promptBased === true && !body.materialIds.length, objectiveIds: body.objectiveIds || [], canonicalObjectives: body.canonicalObjectives === true,
       status: 'planning', phase: 'planning', events: [event('started', 'Preparing the course workspace.')] });
   } catch (error) {

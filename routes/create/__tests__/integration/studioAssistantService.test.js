@@ -263,6 +263,16 @@ describe('assistant and canonical course workflow share the same records', () =>
     await expect(quiz.validate()).resolves.toBeUndefined();
   });
 
+  test('the saved-plan message asks for approval only when generation waits for it', async () => {
+    const f = await fixture();
+    const waiting = await createAssistantSession(f.user, f.body);
+    expect(waiting.events.at(-1).message).toMatch(/then approve question generation/);
+    const g = await fixture();
+    const continuing = await createAssistantSession(g.user, { ...g.body, requestId: `${g.body.requestId}-auto` }, { continueAfterPlan: true });
+    expect(continuing.status).toBe('awaiting_approval');
+    expect(continuing.events.at(-1).message).toBe('Learning objectives and the question plan are saved. Starting question generation.');
+  });
+
   test('conversational tasks retain canonical objective subpoints, evidence and coverage provenance', async () => {
     const f = await fixture();
     const generate = jest.spyOn(llmService, 'generateLearningObjectives').mockResolvedValue({

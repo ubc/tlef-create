@@ -474,11 +474,18 @@ describe('CREATE Guide knowledge retrieval', () => {
     ['How much API cost per question-generation task in dollars including paid retries and a spending limit?', 'Total tokens is not a dollar bill or a spending limit'],
     ['How can I reduce spending before Resume task when a repetitive teaching plan failed?', 'adjust a conflicting or repetitive teaching plan'],
     ['What does the progress card stage bar Understand Objectives Plan Questions and the Q1 Q2 markers mean?', 'turns into a check mark once it passes its checks'],
-    ['Where can I see the agent steps grouped by stage and why does a step show ×2?', 'shown once with a count such as ×2']
+    ['Where can I see the agent steps grouped by stage and why does a step show ×2?', 'shown once with a count such as ×2'],
+    ['Why does the card say Starting question generation instead of asking me to approve the plan?', 'instead of asking you to approve the plan']
   ])('retrieves task token receipts and their limits: %s', async (query, content) => {
     const sources = await helpKnowledgeService.retrieve(query, { route: '/h5p-studio' }, 5);
     expect(sources.some(source => source.documentId === 'h5p-studio'
       && source.section === 'Task steps and teaching requirements' && source.content.includes(content))).toBe(true);
+  });
+
+  test('retrieves the visible Build activity default assumptions', async () => {
+    const sources = await helpKnowledgeService.retrieve('Which default audience purpose difficulty did Build activity assume and where can I change them?', { route: '/h5p-studio' }, 5);
+    expect(sources.some(source => source.documentId === 'h5p-studio' && source.section === 'Inspect and edit the task teaching brief'
+      && source.content.includes('Build activity uses these defaults without stopping to ask'))).toBe(true);
   });
 
   test.each([
