@@ -33,12 +33,22 @@
     padding: var(--spacing-lg);
 }
 
-.step-prompt-settings {
-    margin: var(--spacing-lg);
+.objective-material-readiness.is-failed + .objectives-setup {
+    padding-top: 0;
 }
 
-.step-prompt-settings .course-prompt-card {
-    margin: 0;
+.course-prompt-inline-toggle {
+    color: var(--color-muted-foreground);
+}
+
+.course-prompt-inline .course-prompt-body {
+    margin-top: var(--spacing-xs);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+}
+
+.course-prompt-inline .course-prompt-editor {
+    min-height: 9rem;
 }
 
 .classify-form, .upload-form {
@@ -55,44 +65,21 @@
     border: 1px solid var(--color-border);
     border-radius: var(--radius-lg);
     padding: var(--spacing-xl);
-    margin-bottom: var(--spacing-lg);
 }
 
-.objective-command-header {
+.objective-entry-modes {
     display: flex;
-    justify-content: space-between;
-    gap: var(--spacing-lg);
-    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: var(--spacing-sm);
 }
 
-.objective-command-header h4 {
-    margin: 0 0 var(--spacing-xs) 0;
-    font-size: var(--font-size-lg);
-    font-weight: 700;
-    color: var(--color-foreground);
-}
-
-.objective-command-header p {
-    margin: 0;
-    color: var(--color-muted-foreground);
-    line-height: 1.5;
-}
-
-.objective-intent-pill {
-    flex-shrink: 0;
-    border: 1px solid var(--color-border);
-    border-radius: 999px;
-    padding: var(--spacing-xs) var(--spacing-sm);
-    background: var(--color-background);
-    color: var(--color-foreground);
-    font-size: var(--font-size-xs);
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
+.objective-entry-field {
+    display: grid;
+    gap: var(--spacing-xs);
 }
 
 .objective-command-textarea {
-    min-height: 180px;
+    min-height: 7rem;
     resize: vertical;
     line-height: 1.5;
     background: var(--color-background);
@@ -151,46 +138,6 @@
 
 .objective-command-hint {
     text-align: left;
-}
-
-.manual-section-header h4 {
-    margin: 0 0 var(--spacing-xs) 0;
-    font-size: var(--font-size-base);
-    font-weight: 700;
-}
-
-.manual-section-header p {
-    margin: 0;
-    color: var(--color-muted-foreground);
-    font-size: var(--font-size-sm);
-}
-
-/* Manual Objectives Section */
-.manual-section {
-    background-color: var(--color-muted);
-    border-radius: var(--radius-md);
-    padding: var(--spacing-lg);
-}
-
-.manual-section.manual-section-compact {
-    background-color: var(--color-background);
-    border: 1px dashed var(--color-border);
-}
-
-.manual-form {
-    display: flex;
-    flex-direction: column;
-    gap: var(--spacing-lg);
-}
-
-.objective-input-group {
-    display: flex;
-    gap: var(--spacing-md);
-    align-items: flex-end;
-}
-
-.objective-input-group .textarea {
-    flex: 1;
 }
 
 .manual-enrichment-toggle {
@@ -463,6 +410,54 @@
 
 .objective-main {
     flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.objective-stream-status {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-xs);
+    color: var(--color-muted-foreground);
+    font-size: var(--font-size-sm);
+}
+
+.objective-stream-status svg {
+    flex-shrink: 0;
+    animation: objective-stream-spin 1s linear infinite;
+}
+
+.objective-stream-placeholder {
+    display: grid;
+    align-content: center;
+    gap: var(--spacing-sm);
+    min-height: 5rem;
+}
+
+.objective-stream-placeholder span {
+    width: min(100%, 30rem);
+    height: 0.75rem;
+    border-radius: var(--radius-sm);
+    background: var(--color-muted);
+}
+
+.objective-stream-placeholder span:first-child {
+    width: min(60%, 18rem);
+    height: 1rem;
+}
+
+.objective-stream-placeholder span:last-child {
+    width: min(80%, 24rem);
+}
+
+@keyframes objective-stream-spin {
+    to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .objective-stream-status svg {
+        animation: none;
+    }
 }
 
 .objective-display p {
@@ -645,15 +640,6 @@
 }
 
 @media (max-width: 768px) {
-    .objective-command-header {
-        flex-direction: column;
-        align-items: stretch;
-    }
-
-    .objective-intent-pill {
-        width: fit-content;
-    }
-
     .objectives-header {
         flex-direction: column;
         align-items: flex-start;
@@ -699,11 +685,6 @@
     .objective-subpoints-editor-header {
         align-items: flex-start;
         flex-direction: column;
-    }
-
-    .objective-input-group {
-        flex-direction: column;
-        align-items: stretch;
     }
 
     .manual-actions {

@@ -25,10 +25,8 @@ vi.mock('./GenerationJobStatus', () => ({ default: () => null }));
 vi.mock('./PlanEditor', () => ({ default: () => <div>Test blueprint</div> }));
 vi.mock('./GenerationSetup', () => ({ default: () => null }));
 vi.mock('./AIConfigPanel', () => ({ default: () => null }));
-vi.mock('./AIPlanGenerationTrace', () => ({ default: () => null }));
 vi.mock('./StreamingProgress', () => ({ default: () => <div>Started generation</div> }));
 vi.mock('./PromptAnalysisSection', () => ({ default: () => null }));
-vi.mock('../CoursePromptSettings', () => ({ default: () => null }));
 
 const question = { _id: 'q1', quiz: 'quiz1', questionText: 'Saved question', type: 'true-false', learningObjective: 'lo1' } as Question;
 const quiz = { _id: 'quiz1', settings: { targetFormat: 'column', planItems: [{ type: 'true-false', learningObjective: 'lo1', count: 1 }] } };

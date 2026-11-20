@@ -1,3 +1,5 @@
+import { isOwnedMediaActivityType, getOwnedMediaActivityDefinition } from '../ownedMediaActivityContracts.js';
+import { normalizeMemoryGameBinding } from '../memoryGameGuards.js';
 import Material from '../../models/Material.js';
 import Question from '../../models/Question.js';
 import { AuthoringRun } from '../../models/StudioAuthoring.js';
@@ -202,6 +204,8 @@ const defaultDependencies = {
   findMaterials: filter => Material.find(filter), ready: isMaterialReady,
   retrieve: (...args) => ragService.retrieveRelevantContent(...args),
   generate: config => llmService.generateQuestion(config),
+  resolveMediaTemplate: async (...args) => (await import('../h5pMediaVersionService.js')).resolveMediaTemplate(...args),
+  resolveMediaActivityVersion: async (...args) => (await import('../h5pMediaVersionService.js')).resolveMediaActivityVersion(...args),
   format: formatContentForDatabase,
   references: chunks => questionStreamingService.buildSourceReferences(chunks),
   validate: record => new Question(record).validate(),
@@ -246,6 +250,25 @@ export function createCourseQuestionRevisionService(overrides = {}) {
     const planned = planCourseQuestionRevision({ snapshot: current.snapshot, decision, teachingRequirements: session.teachingRequirements,
       baseVersionId: current._id, requestId: run.input?.requestId || run.requestId, latestRequest, owner: session.owner, allowedQuestionTypes });
     if (!planned.ready) return planned;
+    if (planned.plan.tasks.some(task => task.row?.materialImage || task.sourceIndex && current.snapshot.questions[task.sourceIndex - 1]?.content?.materialImage)) {
+      fail('Generate a new visual question from the Blueprint to change its image and answer with a new visual review. Existing image questions are preserved.', 422, 'MATERIAL_IMAGE_QUESTION_READ_ONLY');
+    }
+    // Resolve the immutable base before any evidence/model work. Existing
+    // activities derive their origin server-side; new tasks need a saved pin.
+    for (const task of planned.plan.tasks) {
+      if (!isOwnedMediaActivityType(task.questionType)) continue;
+      const original = task.sourceIndex ? current.snapshot.questions[task.sourceIndex - 1] : null;
+      const scope = { owner: String(session.owner), quizId: referenceId(current.snapshot) };
+      if (original?.type === task.questionType) {
+        const version = await dependencies.resolveMediaActivityVersion(original.content?.nativeActivityVersionId, scope);
+        task.nativeTemplateVersionId = String(version.templateVersionId || version.id);
+      } else {
+        if (task.row?.type !== task.questionType) fail('Choose an owned Memory Game template in the saved Blueprint before creating this activity.', 422, 'MEMORY_TEMPLATE_REQUIRED');
+        task.nativeTemplateVersionId = normalizeMemoryGameBinding(task.row).nativeTemplateVersionId;
+      }
+      const template = await dependencies.resolveMediaTemplate(task.nativeTemplateVersionId, scope);
+      if (template.library && template.library !== getOwnedMediaActivityDefinition(task.questionType).library) fail('The saved template belongs to another activity type.', 404, 'H5P_MEDIA_TYPE');
+    }
     const goalContracts = planned.plan.tasks.filter(task => task.requiredLearningGoals?.length)
       .map(task => ({ key: task.key, requiredLearningGoals: task.requiredLearningGoals }));
     const inputHash = digest({ sessionId: String(session._id), baseVersionId: String(current._id),
@@ -395,11 +418,14 @@ export function createCourseQuestionRevisionService(overrides = {}) {
           'Preserve required topic coverage and exclusions. Use a distinct fact, subpoint or scenario from other questions.'].filter(Boolean).join('\n\n');
         const result = item.generated ? { success: true, questionData: item.generated } : await dependencies.operation('revise_question',
           task.kind === 'add' ? `Prepare new question ${outputQuestions.length + 1}` : `Revise question ${task.sourceIndex}`,
-          () => generateWithRework({ enabled: true, signal, config: { learningObjective: objective?.text || null, questionType: task.questionType,
+          () => generateWithRework({ enabled: !isOwnedMediaActivityType(task.questionType), signal, config: { learningObjective: objective?.text || null, questionType: task.questionType,
             requiredLearningGoals: task.requiredLearningGoals || [],
             relevantContent: item.evidence.chunks, difficulty: task.difficulty, selectionMode: task.selectionMode,
             branchingLayers: task.row?.branchingLayers, branchingChoices: task.row?.branchingChoices,
-            userId: String(session.owner), signal, customPrompt: instructions, instructorPrompt: latestRequest,
+            userId: String(session.owner), quizId: referenceId(source), questionId: task.questionId,
+            requestId: run.input?.requestId || run.requestId,
+            ...(task.nativeTemplateVersionId ? { nativeTemplateVersionId: task.nativeTemplateVersionId, maxGenerationAttempts: 1 } : {}),
+            signal, customPrompt: instructions, instructorPrompt: latestRequest,
             previousQuestions: others.map(question => ({ questionText: question.questionText, type: question.type })), paidCompletion },
             generate: async config => {
               try { return await dependencies.generate(config); }
@@ -475,6 +501,8 @@ export function createCourseQuestionRevisionService(overrides = {}) {
         || state.plan.tasks.find(task => task.questionId === referenceId(question))?.row;
       const row = { ...(originalRow || {}), type: question.type, learningObjective: referenceId(question.learningObjective) || null,
         difficulty: question.difficulty, ...(question.type === 'multiple-choice' ? { selectionMode: question.content?.selectionMode || 'single' } : {}) };
+      if (isOwnedMediaActivityType(question.type)) row.nativeTemplateVersionId = question.generationMetadata?.nativeTemplateVersionId || row.nativeTemplateVersionId;
+      else delete row.nativeTemplateVersionId;
       if (!row.learningObjective && !row.customPrompt) row.customPrompt = question.generationMetadata?.instructorPrompt || latestRequest;
       const signature = digest({ ...row, count: undefined, _id: undefined });
       const existing = planRows.find(candidate => candidate.signature === signature);

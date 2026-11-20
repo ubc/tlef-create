@@ -6,6 +6,7 @@ interface SetQuestionsGeneratingPayload {
     generating: boolean;
     quizId: string;
     totalQuestions?: number;
+    publishedCount?: number;
 }
 
 // Track generation start times per quizId
@@ -24,6 +25,7 @@ export const pubsubMiddleware: Middleware = (store) => (next) => (action: Payloa
             const timestamp = Date.now();
 
             if (payload.generating) {
+                if (generationStartTimes.has(quizId)) break;
                 generationStartTimes.set(quizId, timestamp);
 
                 const startedPayload: QuestionGenerationStartedPayload = {
@@ -36,11 +38,12 @@ export const pubsubMiddleware: Middleware = (store) => (next) => (action: Payloa
                 const startTime = generationStartTimes.get(quizId) || timestamp;
                 const duration = timestamp - startTime;
                 generationStartTimes.delete(quizId);
+                if (!payload.publishedCount) break;
 
                 const completedPayload: QuestionGenerationCompletedPayload = {
                     quizId,
                     timestamp,
-                    questionsGenerated: 0,
+                    questionsGenerated: payload.publishedCount,
                     duration,
                 };
                 pubsubService.publish(PUBSUB_EVENTS.QUESTION_GENERATION_COMPLETED, completedPayload);

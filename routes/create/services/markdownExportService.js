@@ -1,9 +1,12 @@
+import { assertMaterialImagePrintableExport } from './materialImageExportPolicy.js';
 /**
  * Markdown Export Service
  * Handles Markdown generation for quiz exports.
  */
 import { writeFile } from 'fs/promises';
 import { normalizeOptionLabels } from './exportUtils.js';
+import { usesStructuredActivityNotes, structuredActivityLabels, structuredActivityQuestionBlocks, structuredActivityAnswerBlocks } from './structuredTextExport.js';
+import { IFRAME_TEXT_TYPE } from './iframeTextContracts.js';
 
 function normalizeText(value) {
   return String(value ?? '').replace(/\r\n/g, '\n').trim();
@@ -13,7 +16,11 @@ function escapeMarkdown(value) {
   return normalizeText(value).replace(/([\\`*_{}[\]()#+\-.!|>])/g, '\\$1');
 }
 
+const escapeReadingMarkdown = value => escapeMarkdown(String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'));
+
 function renderTypeLabel(type) {
+  const labels = { 'find-the-words': 'Find the Words', 'advanced-blanks': 'Advanced Fill in the Blanks', ...structuredActivityLabels };
+  if (labels[type]) return labels[type];
   return String(type || 'unknown')
     .split('-')
     .map(part => part.charAt(0).toUpperCase() + part.slice(1))
@@ -45,7 +52,7 @@ export function renderMarkdownQuestion(question, index, exportType) {
 
   lines.push(`## Question ${questionNumber}`);
   lines.push('');
-  lines.push(questionText);
+  lines.push(question.type === IFRAME_TEXT_TYPE ? escapeReadingMarkdown(questionText) : questionText);
   lines.push('');
   lines.push(`- Type: ${renderTypeLabel(question.type)}`);
 
@@ -69,7 +76,7 @@ export function renderMarkdownQuestion(question, index, exportType) {
     const answerContent = renderMarkdownAnswerContent(question);
     if (answerContent.length > 0) {
       lines.push('');
-      lines.push('### Answer');
+      lines.push(usesStructuredActivityNotes(question.type) ? '### Activity Notes' : '### Answer');
       lines.push('');
       lines.push(...answerContent);
     }
@@ -80,8 +87,12 @@ export function renderMarkdownQuestion(question, index, exportType) {
 
 export function renderMarkdownQuestionContent(question) {
   const lines = [];
+  const blocks = structuredActivityQuestionBlocks(question);
 
-  if (question.type === 'multiple-choice') {
+  if (blocks) {
+    const escape = question.type === IFRAME_TEXT_TYPE ? escapeReadingMarkdown : escapeMarkdown;
+    blocks.forEach(block => lines.push(`### ${escape(block.title)}`, '', ...block.lines.filter(Boolean).map(escape), ''));
+  } else if (question.type === 'multiple-choice') {
     const options = question.content?.options || [];
     const optionTexts = normalizeOptionLabels(options.map(option => option.text));
     if (options.length > 0) {
@@ -108,10 +119,14 @@ export function renderMarkdownQuestionContent(question) {
     lines.push('');
     lines.push('- A. True');
     lines.push('- B. False');
-  } else if (question.type === 'cloze') {
+  } else if (question.type === 'cloze' || question.type === 'advanced-blanks') {
     lines.push('### Prompt');
     lines.push('');
-    lines.push(normalizeText(question.content?.textWithBlanks || question.questionText));
+    const prompt = normalizeText(question.content?.textWithBlanks || question.questionText);
+    let blankNumber = 0;
+    lines.push(question.type === 'advanced-blanks'
+      ? prompt.replace(/_{3,}/g, () => `[Blank ${++blankNumber}]`)
+      : prompt);
 
     const blankOptions = question.content?.blankOptions || [];
     if (blankOptions.length > 0) {
@@ -156,6 +171,19 @@ export function renderMarkdownQuestionContent(question) {
     lines.push('### Front');
     lines.push('');
     lines.push(normalizeText(question.content?.front || question.questionText));
+  } else if (question.type === 'flashcards') {
+    lines.push('### Cards');
+    lines.push('');
+    (question.content?.cards || []).forEach((card, index) => {
+      lines.push(`${index + 1}. ${escapeMarkdown(card.question)}`);
+      if (card.tip) lines.push(`   - Hint: ${escapeMarkdown(card.tip)}`);
+    });
+  } else if (question.type === 'find-the-words') {
+    lines.push('### Words to Find');
+    lines.push('');
+    (question.content?.wordList || []).forEach(word => lines.push(`- ${escapeMarkdown(word)}`));
+    lines.push('');
+    lines.push('The word-search grid is generated in the interactive H5P activity.');
   }
 
   return lines;
@@ -163,8 +191,12 @@ export function renderMarkdownQuestionContent(question) {
 
 export function renderMarkdownAnswerContent(question) {
   const lines = [];
+  const blocks = structuredActivityAnswerBlocks(question);
 
-  if (question.type === 'multiple-choice') {
+  if (blocks) {
+    const escape = question.type === IFRAME_TEXT_TYPE ? escapeReadingMarkdown : escapeMarkdown;
+    blocks.forEach(block => lines.push(`#### ${escape(block.title)}`, '', ...block.lines.filter(Boolean).map(escape), ''));
+  } else if (question.type === 'multiple-choice') {
     const options = question.content?.options || [];
     const optionTexts = normalizeOptionLabels(options.map(option => option.text));
     const correctOptions = options.filter(option => option.isCorrect);
@@ -199,7 +231,7 @@ export function renderMarkdownAnswerContent(question) {
   } else if (question.type === 'true-false') {
     const answer = String(question.correctAnswer).toLowerCase() === 'true' ? 'True' : 'False';
     lines.push(`- Correct Answer: ${answer}`);
-  } else if (question.type === 'cloze') {
+  } else if (question.type === 'cloze' || question.type === 'advanced-blanks') {
     const correctAnswers = question.content?.correctAnswers || [];
     if (correctAnswers.length > 0) {
       correctAnswers.forEach((answer, index) => {
@@ -226,6 +258,12 @@ export function renderMarkdownAnswerContent(question) {
     }
   } else if (question.type === 'flashcard') {
     lines.push(`- Back: ${escapeMarkdown(question.content?.back || question.correctAnswer || '')}`);
+  } else if (question.type === 'flashcards') {
+    (question.content?.cards || []).forEach((card, index) => {
+      lines.push(`- Card ${index + 1}: ${escapeMarkdown(card.question)} — ${escapeMarkdown(card.answer)}`);
+    });
+  } else if (question.type === 'find-the-words') {
+    lines.push(`- Target Words: ${(question.content?.wordList || []).map(escapeMarkdown).join(', ')}`);
   } else if (question.correctAnswer) {
     lines.push(`- Correct Answer: ${escapeMarkdown(question.correctAnswer)}`);
   }
@@ -246,6 +284,7 @@ export function renderMarkdownAnswerContent(question) {
  * @param {string} type - Export type: 'questions', 'answers', or 'combined'
  */
 export async function createMarkdownExport(quiz, outputPath, type) {
+  assertMaterialImagePrintableExport(quiz);
   const typeLabels = {
     questions: 'Questions Only',
     answers: 'Answer Key',

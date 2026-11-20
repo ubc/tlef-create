@@ -6,6 +6,7 @@
 import { RAGModule } from 'ubc-genai-toolkit-rag';
 import { DocumentParsingModule } from 'ubc-genai-toolkit-document-parsing';
 import { ConsoleLogger } from 'ubc-genai-toolkit-core';
+import mammoth from 'mammoth';
 import Material from '../models/Material.js';
 import {
   createToolkitEmbeddingsConfig,
@@ -21,6 +22,7 @@ import { fileURLToPath } from 'url';
 import { dirname } from 'path';
 import { getChunkSectionLabel } from '../utils/chunkLabels.js';
 import { qdrantMetadataFilter, readQdrantChunk } from '../utils/qdrantScope.js';
+import { ensureMaterialImages } from './materialImageService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -164,11 +166,12 @@ class FixedRAGModule {
 }
 
 export class QuizRAGService {
-  constructor({ autoInitialize = true } = {}) {
+  constructor({ autoInitialize = true, imageExtractor = ensureMaterialImages } = {}) {
     // Use the proper UBC GenAI Toolkit logger
     this.logger = new ConsoleLogger('RAG');
     this.isInitialized = false;
     this.materialProcessing = new Map();
+    this.imageExtractor = imageExtractor;
     
     if (autoInitialize) {
       this.initializeAsync();
@@ -688,6 +691,7 @@ export class QuizRAGService {
       'discussion': 'analysis, interpretation, critical thinking, perspectives',
       'matching': 'relationships, connections, pairs, associations',
       'ordering': 'sequences, processes, steps, chronology',
+      'timeline': 'dated events, event dates, historical milestones, chronology',
       'cloze': 'specific terms, key words, important details'
     };
 
@@ -697,6 +701,13 @@ export class QuizRAGService {
   }
 
   async parseDocumentContent(filePath, materialType, outputFormat = 'text') {
+    if (materialType === 'docx' && outputFormat === 'text') {
+      // Word text can contain literal comparisons and HTML examples. The
+      // toolkit's Markdown-to-text step mistakes those characters for tags.
+      const { value } = await mammoth.extractRawText({ path: filePath });
+      return value;
+    }
+
     if (materialType === 'pdf') {
       const pages = await this.parsePdfPages(filePath);
       if (pages.length > 0) {
@@ -1256,6 +1267,19 @@ export class QuizRAGService {
           content = parsedMaterial.content;
           preparedChunks = parsedMaterial.chunks;
           parsedPages = parsedMaterial.pages;
+          // Extraction is local and independent of model/embedding providers.
+          // A failed optional image pass keeps the existing text RAG path usable.
+          await this.imageExtractor(material, { pages: parsedPages, contextText: content, assertActive });
+          if (!content?.trim() && material.images?.length) {
+            // This is an inventory marker, not OCR or an inferred image
+            // description. Vision question generation reads the owned pixels.
+            preparedChunks = material.images.map(image => ({
+              content: `${material.name}: ${image.sourceKind === 'pdf-page-render' ? `page ${image.pageNumber} image snapshot` : `embedded image ${image.docxImageIndex}`}. Image content must be inspected visually; no extracted text is available.`,
+              section: image.pageNumber ? `Page ${image.pageNumber}` : `Embedded image ${image.docxImageIndex}`,
+              pageNumber: image.pageNumber, pageStart: image.pageNumber, pageEnd: image.pageNumber
+            }));
+            content = preparedChunks.map(chunk => chunk.content).join('\n\n');
+          }
           console.log(`✅ Parsed ${material.type} file: ${content.length} characters`);
           if (content && content.trim().length > 0) {
             material.content = content;

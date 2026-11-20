@@ -23,4 +23,9 @@ describe('version teaching plan boundary', () => {
   test('keeps native activities separate from a course teaching plan', () => {
     expect(versionSummary({ _id: 'native', representation: 'native-fork' }).teachingPlan).toBeNull();
   });
+  test('reports the viewed version library and leaves historical unknown versions undefined', () => {
+    expect(versionSummary({ _id: 'speech', library: 'H5P.SpeakTheWordsSet 1.3', representation: 'native-fork' }).library)
+      .toBe('H5P.SpeakTheWordsSet 1.3');
+    expect(versionSummary({ _id: 'historical', representation: 'native-fork' }).library).toBeUndefined();
+  });
 });

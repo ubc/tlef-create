@@ -11,6 +11,8 @@ import { HTTP_STATUS, MATERIAL_TYPES, PROCESSING_STATUS } from '../config/consta
 import { resolveReferenceChunk } from '../utils/referenceResolver.js';
 import { getChunkSectionLabel } from '../utils/chunkLabels.js';
 import path from 'path';
+import { ensureMaterialImages, listMaterialImages, readMaterialImageOwned,
+  deleteMaterialImagesOwned } from '../services/materialImageService.js';
 
 const router = express.Router();
 
@@ -327,6 +329,7 @@ router.delete('/:id', authenticateToken, asyncHandler(async (req, res) => {
   }
 
   // Delete file if it exists
+  await deleteMaterialImagesOwned(material, { ownerId: userId });
   if (material.filePath) {
     await FileService.deleteFile(material.filePath);
   }
@@ -341,6 +344,38 @@ router.delete('/:id', authenticateToken, asyncHandler(async (req, res) => {
   await Material.findByIdAndDelete(materialId);
 
   return successResponse(res, null, 'Material deleted successfully');
+}));
+
+/** Owned image candidates are never served through the public uploads path. */
+router.get('/:id/images', authenticateToken, validateMongoId, asyncHandler(async (req, res) => {
+  const material = await Material.findOne({ _id: req.params.id, uploadedBy: req.user.id });
+  if (!material) return notFoundResponse(res, 'Material');
+  const images = await listMaterialImages({ ownerId: req.user.id, materialIds: [material._id], folderId: material.folder });
+  return successResponse(res, { images, extraction: material.imageExtraction || null }, 'Material images retrieved');
+}));
+
+router.post('/:id/images/extract', authenticateToken, validateMongoId, asyncHandler(async (req, res) => {
+  const material = await Material.findOne({ _id: req.params.id, uploadedBy: req.user.id,
+    processingStatus: PROCESSING_STATUS.COMPLETED });
+  if (!material) return notFoundResponse(res, 'Material');
+  const extraction = await ensureMaterialImages(material);
+  const images = await listMaterialImages({ ownerId: req.user.id, materialIds: [material._id], folderId: material.folder });
+  return successResponse(res, { images, extraction }, 'Material image extraction completed');
+}));
+
+router.get('/:id/images/:imageId', authenticateToken, validateMongoId, asyncHandler(async (req, res) => {
+  try {
+    const { image, bytes } = await readMaterialImageOwned({ ownerId: req.user.id,
+      materialId: req.params.id, imageId: req.params.imageId });
+    res.set('Content-Type', image.mimeType);
+    res.set('Content-Length', String(bytes.length));
+    res.set('Content-Disposition', `inline; filename="${image.imageId}.png"`);
+    res.set('Cache-Control', 'private, no-store');
+    res.set('X-Content-Type-Options', 'nosniff');
+    return res.send(bytes);
+  } catch (error) {
+    return errorResponse(res, error.message, error.code || 'MATERIAL_IMAGE_UNAVAILABLE', error.status || HTTP_STATUS.UNPROCESSABLE_ENTITY || 422);
+  }
 }));
 
 /**

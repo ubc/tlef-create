@@ -10,7 +10,7 @@
     },
     {
       "machineName": "H5P.AdventCalendar",
-      "editorOnly": true
+      "editorOnly": false
     },
     {
       "machineName": "H5P.Agamotto",
@@ -38,7 +38,7 @@
     },
     {
       "machineName": "H5P.Cornell",
-      "editorOnly": true
+      "editorOnly": false
     },
     {
       "machineName": "H5P.Crossword",
@@ -82,15 +82,15 @@
     },
     {
       "machineName": "H5P.FindTheWords",
-      "editorOnly": true
+      "editorOnly": false
     },
     {
       "machineName": "H5P.Flashcards",
-      "editorOnly": true
+      "editorOnly": false
     },
     {
       "machineName": "H5P.GameMap",
-      "editorOnly": true
+      "editorOnly": false
     },
     {
       "machineName": "H5P.GuessTheAnswer",
@@ -106,11 +106,11 @@
     },
     {
       "machineName": "H5P.ImageJuxtaposition",
-      "editorOnly": true
+      "editorOnly": false
     },
     {
       "machineName": "H5P.ImagePair",
-      "editorOnly": true
+      "editorOnly": false
     },
     {
       "machineName": "H5P.ImageSequencing",
@@ -122,11 +122,11 @@
     },
     {
       "machineName": "H5P.ImpressPresentation",
-      "editorOnly": true
+      "editorOnly": false
     },
     {
       "machineName": "H5P.InfoWall",
-      "editorOnly": true
+      "editorOnly": false
     },
     {
       "machineName": "H5P.InteractiveBook",
@@ -134,7 +134,7 @@
     },
     {
       "machineName": "H5P.KewArCode",
-      "editorOnly": true
+      "editorOnly": false
     },
     {
       "machineName": "H5P.MarkTheWords",
@@ -158,7 +158,7 @@
     },
     {
       "machineName": "H5P.PersonalityQuiz",
-      "editorOnly": true
+      "editorOnly": false
     },
     {
       "machineName": "H5P.Questionnaire",
@@ -178,15 +178,15 @@
     },
     {
       "machineName": "H5P.SpeakTheWords",
-      "editorOnly": true
+      "editorOnly": false
     },
     {
       "machineName": "H5P.SpeakTheWordsSet",
-      "editorOnly": true
+      "editorOnly": false
     },
     {
       "machineName": "H5P.StructureStrip",
-      "editorOnly": true
+      "editorOnly": false
     },
     {
       "machineName": "H5P.Summary",
@@ -206,7 +206,7 @@
     },
     {
       "machineName": "H5P.AdvancedBlanks",
-      "editorOnly": true
+      "editorOnly": false
     },
     {
       "machineName": "H5P.InteractiveVideo",

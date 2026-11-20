@@ -1,9 +1,19 @@
+import { isIFrameReadingActivity } from './IFrameReadingFields';
+import { isOwnedMediaActivityType, ownedMediaActivityTextError, type OwnedMediaActivityType } from '../../constants/ownedMediaActivityTypes';
 import { useEffect, useMemo, useState } from 'react';
 import { Plus, Trash2, X, Wand2 } from 'lucide-react';
 import { questionsApi, Question } from '../../services/api';
 import { ExtendedQuestion } from './reviewTypes';
 import { isGenerationOutcomeUnconfirmed } from '../../utils/questionGenerationOutcome';
 import { QuestionTypeOption, UNAVAILABLE_QUESTION_TYPES } from '../../constants/questionTypeCapabilities';
+import { defaultTextActivityContent, isTextActivity, TextActivityFields, textActivityAnswer, textActivityError } from './TextActivityFields';
+import { isSpeechActivity } from './SpeechActivityFields';
+import { isTextDataActivity } from './TextDataActivityFields';
+import { isPracticePresentationActivity } from './PracticePresentationFields';
+import { isAudioRecordingActivity } from './AudioRecordingFields';
+import { isTextDragDropActivity } from './TextDragDropFields';
+import OwnedMediaTemplatePicker, { isOwnedMediaVersionId } from '../generation/OwnedMediaTemplatePicker';
+import { isAudioNarrationActivity } from './audioNarrationReview';
 
 interface MCOption {
   text: string;
@@ -22,6 +32,7 @@ interface KeyPoint {
 interface ManualQuestionFormState {
   type: string;
   question: string;
+  explanation: string;
   loIndex: number;
   options: MCOption[];
   selectionMode: 'single' | 'multiple';
@@ -38,6 +49,7 @@ interface ManualQuestionFormState {
   items: string[];
   // Cloze
   textWithBlanks: string;
+  activityContent: Question['content'];
 }
 
 import { LearningObjectiveData } from '../generation/generationTypes';
@@ -49,13 +61,14 @@ interface ManualQuestionFormProps {
   learningObjectives: LearningObjectiveData[];
   availableQuestionTypes: QuestionTypeOption[];
   onQuestionAdded: (question: ExtendedQuestion) => void;
-  onGenerateAI?: (loIndex: number, prompt: string, questionType: string) => Promise<void>;
+  onGenerateAI?: (loIndex: number, prompt: string, questionType: string, nativeTemplateVersionId?: string) => Promise<void>;
   showNotification: (type: string, title: string, message: string) => void;
 }
 
 const createDefaultFormState = (defaultType: string): ManualQuestionFormState => ({
   type: defaultType,
   question: '',
+  explanation: '',
   loIndex: 0,
   options: [
     { text: '', isCorrect: false, tip: '', chosenFeedback: '', notChosenFeedback: '' },
@@ -73,7 +86,8 @@ const createDefaultFormState = (defaultType: string): ManualQuestionFormState =>
   leftItems: ['', ''],
   rightItems: ['', ''],
   items: ['', '', ''],
-  textWithBlanks: ''
+  textWithBlanks: '',
+  activityContent: defaultTextActivityContent(defaultType)
 });
 
 const ManualQuestionForm = ({ isOpen, onClose, quizId, learningObjectives, availableQuestionTypes, onQuestionAdded, onGenerateAI, showNotification }: ManualQuestionFormProps) => {
@@ -89,6 +103,8 @@ const ManualQuestionForm = ({ isOpen, onClose, quizId, learningObjectives, avail
   const [aiPrompt, setAiPrompt] = useState('');
   const [aiQuestionType, setAiQuestionType] = useState(defaultQuestionType);
   const [aiLoading, setAiLoading] = useState(false);
+  const [aiTemplateVersionId, setAiTemplateVersionId] = useState('');
+  const [templatePinning, setTemplatePinning] = useState(false);
 
   useEffect(() => {
     if (!availableQuestionTypes.some(type => type.value === newQuestion.type)) {
@@ -114,6 +130,7 @@ const ManualQuestionForm = ({ isOpen, onClose, quizId, learningObjectives, avail
     setAiLoIndex(-1);
     setAiPrompt('');
     setAiQuestionType(defaultQuestionType);
+    setAiTemplateVersionId('');
   };
 
   const handleClose = () => {
@@ -123,15 +140,61 @@ const ManualQuestionForm = ({ isOpen, onClose, quizId, learningObjectives, avail
   };
 
   const addManualQuestion = async () => {
+    if (isAudioNarrationActivity(newQuestion.type)) return;
     try {
       const selectedLO = learningObjectives[newQuestion.loIndex] || learningObjectives[0];
       const learningObjectiveId = selectedLO?._id;
 
       let questionText = '';
       let content: Question['content'] = {};
-      let correctAnswer = '';
+      let correctAnswer: Question['correctAnswer'] = '';
 
       switch (newQuestion.type) {
+        case 'memory-game':
+        case 'agamotto':
+        case 'image-hotspots':
+        case 'image-juxtaposition':
+        case 'image-pair':
+        case 'find-the-hotspot':
+        case 'multimedia-choice':
+        case 'audio-dictation':
+        case 'image-sequencing':
+        case 'find-multiple-hotspots':
+        case 'virtual-tour':
+        case 'interactive-video':
+        case 'collage':
+        case 'image-slider':
+        case 'ar-scavenger':
+          questionText = newQuestion.question;
+          content = { nativeActivityVersionId: newQuestion.activityContent.nativeActivityVersionId };
+          correctAnswer = null;
+          break;
+        case 'find-the-words':
+        case 'advanced-blanks':
+        case 'flashcards':
+        case 'structure-strip':
+        case 'cornell-notes':
+        case 'information-wall':
+        case 'personality-quiz':
+        case 'advent-calendar':
+        case 'game-map':
+        case 'impressive-presentation':
+        case 'kewar-code':
+        case 'speak-the-words':
+        case 'speak-the-words-set':
+        case 'h5p-summary':
+        case 'questionnaire':
+        case 'timeline':
+        case 'chart':
+        case 'arithmetic-quiz':
+        case 'course-presentation':
+        case 'audio-recorder':
+        case 'iframe-embed':
+        case 'drag-and-drop':
+          questionText = newQuestion.question;
+          content = newQuestion.activityContent;
+          correctAnswer = textActivityAnswer(newQuestion.type, content);
+          break;
         case 'multiple-choice':
           questionText = newQuestion.question;
           {
@@ -237,7 +300,7 @@ const ManualQuestionForm = ({ isOpen, onClose, quizId, learningObjectives, avail
         questionText,
         content,
         correctAnswer,
-        explanation: 'Manually created question'
+        explanation: isIFrameReadingActivity(newQuestion.type) || isOwnedMediaActivityType(newQuestion.type) || isPracticePresentationActivity(newQuestion.type) || isAudioRecordingActivity(newQuestion.type) || isTextDragDropActivity(newQuestion.type) ? newQuestion.explanation : 'Manually created question'
       };
 
       const result = await questionsApi.createQuestion(questionData);
@@ -254,7 +317,8 @@ const ManualQuestionForm = ({ isOpen, onClose, quizId, learningObjectives, avail
     if (!onGenerateAI) return;
     setAiLoading(true);
     try {
-      await onGenerateAI(aiLoIndex, aiPrompt, aiQuestionType);
+      if (isOwnedMediaActivityType(aiQuestionType)) await onGenerateAI(aiLoIndex, aiPrompt, aiQuestionType, aiTemplateVersionId);
+      else await onGenerateAI(aiLoIndex, aiPrompt, aiQuestionType);
       resetForm();
       onClose();
     } catch (error) {
@@ -270,6 +334,10 @@ const ManualQuestionForm = ({ isOpen, onClose, quizId, learningObjectives, avail
   };
 
   const isManualFormValid = () => {
+    if (isAudioNarrationActivity(newQuestion.type)) return false;
+    if (templatePinning) return false;
+    if (isOwnedMediaActivityType(newQuestion.type)) return !ownedMediaActivityTextError(newQuestion.type, newQuestion.question, newQuestion.explanation, newQuestion.activityContent.nativeActivityVersionId);
+    if (isTextActivity(newQuestion.type)) return newQuestion.question.trim() && !textActivityError(newQuestion.type, newQuestion.activityContent, newQuestion.question, newQuestion.explanation);
     if (newQuestion.type === 'multiple-choice') {
       const validOptions = newQuestion.options.filter((opt: MCOption) => opt.text.trim());
       const validCorrectOptions = validOptions.filter((opt: MCOption) => opt.isCorrect);
@@ -298,6 +366,8 @@ const ManualQuestionForm = ({ isOpen, onClose, quizId, learningObjectives, avail
   };
 
   const isAIFormValid = () => {
+    if (templatePinning) return false;
+    if (isOwnedMediaActivityType(aiQuestionType) && !isOwnedMediaVersionId(aiTemplateVersionId)) return false;
     if (aiLoIndex === -1) return aiPrompt.trim().length > 0;
     return true;
   };
@@ -615,6 +685,30 @@ const ManualQuestionForm = ({ isOpen, onClose, quizId, learningObjectives, avail
                 </>
               )}
 
+              {isAudioNarrationActivity(newQuestion.type) && <p role="status">
+                Create Audio with AI Generate. CREATE reviews the complete narration and generates its saved audio together; manually entered scripts or audio receipt IDs cannot create this activity.
+              </p>}
+              {isOwnedMediaActivityType(newQuestion.type) && <>
+                <label className="form-field">Task description<textarea className="textarea" rows={3} maxLength={2000} value={newQuestion.question}
+                  onChange={event => setNewQuestion({ ...newQuestion, question: event.target.value })} /></label>
+                <OwnedMediaTemplatePicker type={newQuestion.type as OwnedMediaActivityType} quizId={quizId} value={newQuestion.activityContent.nativeActivityVersionId}
+                  onPinningChange={setTemplatePinning}
+                  onChange={nativeActivityVersionId => setNewQuestion({ ...newQuestion, activityContent: { nativeActivityVersionId } })} />
+                <label className="form-field">Explanation (optional)<textarea className="textarea" rows={2} maxLength={5000} value={newQuestion.explanation}
+                  onChange={event => setNewQuestion({ ...newQuestion, explanation: event.target.value })} /></label>
+                {ownedMediaActivityTextError(newQuestion.type, newQuestion.question, newQuestion.explanation, newQuestion.activityContent.nativeActivityVersionId) && <p role="status">{ownedMediaActivityTextError(newQuestion.type, newQuestion.question, newQuestion.explanation, newQuestion.activityContent.nativeActivityVersionId)}</p>}
+              </>}
+              {isTextActivity(newQuestion.type) && <>
+                <label className="form-field">Task description<textarea className="textarea" rows={3} maxLength={isIFrameReadingActivity(newQuestion.type) || isSpeechActivity(newQuestion.type) || isTextDataActivity(newQuestion.type) || isPracticePresentationActivity(newQuestion.type) || isAudioRecordingActivity(newQuestion.type) || isTextDragDropActivity(newQuestion.type) ? 2000 : undefined} value={newQuestion.question}
+                  onChange={event => setNewQuestion({ ...newQuestion, question: event.target.value })} /></label>
+                <TextActivityFields type={newQuestion.type} content={newQuestion.activityContent}
+                  onChange={activityContent => setNewQuestion({ ...newQuestion, activityContent })} />
+                {(isIFrameReadingActivity(newQuestion.type) || isPracticePresentationActivity(newQuestion.type) || isAudioRecordingActivity(newQuestion.type) || isTextDragDropActivity(newQuestion.type)) && <>
+                  <label className="form-field">Explanation (optional)<textarea className="textarea" maxLength={5000} rows={2} value={newQuestion.explanation} onChange={event => setNewQuestion({ ...newQuestion, explanation: event.target.value })} /></label>
+                  {textActivityError(newQuestion.type, newQuestion.activityContent, newQuestion.question, newQuestion.explanation) && <p className="input-hint" role="status">{textActivityError(newQuestion.type, newQuestion.activityContent, newQuestion.question, newQuestion.explanation)}</p>}
+                </>}
+              </>}
+
               {/* GUESS THE ANSWER */}
               {newQuestion.type === 'guess-the-answer' && (
                 <>
@@ -917,7 +1011,7 @@ const ManualQuestionForm = ({ isOpen, onClose, quizId, learningObjectives, avail
 
               {/* Generic editor for new question types */}
               {['mark-the-words', 'essay', 'free-text', 'open-ended', 'sort-paragraphs',
-                'crossword', 'dictation', 'arithmetic-quiz', 'single-choice-set', 'simple-multi-choice',
+                'crossword', 'dictation', 'single-choice-set', 'simple-multi-choice',
                 'question-set', 'branching-scenario', 'documentation-tool'].includes(newQuestion.type) && (
                 <div className="form-field">
                   <label>
@@ -1010,7 +1104,7 @@ const ManualQuestionForm = ({ isOpen, onClose, quizId, learningObjectives, avail
                   className="select-input"
                   disabled={aiLoading}
                   value={aiQuestionType}
-                  onChange={(e) => setAiQuestionType(e.target.value)}
+                  onChange={(e) => { setAiQuestionType(e.target.value); setAiTemplateVersionId(''); setTemplatePinning(false); }}
                 >
                   {availableQuestionTypes.map(type => (
                     <option key={type.value} value={type.value}>{type.label}</option>
@@ -1019,6 +1113,9 @@ const ManualQuestionForm = ({ isOpen, onClose, quizId, learningObjectives, avail
                 <p className="aq-hint">{UNAVAILABLE_QUESTION_TYPES['branching-scenario']}</p>
               </div>
 
+              {isIFrameReadingActivity(aiQuestionType) && <p className="aq-hint">AI Generate writes one complete ungraded reading from the selected materials or your Custom Prompt. Review and edit its Reading text before native Preview. No media template, web address or answer key is needed.</p>}
+              {isAudioNarrationActivity(aiQuestionType) && <p className="aq-hint">AI Generate creates a course-grounded narration with an AI voice disclosure, reviews the complete script and saves the generated audio. Audio is an ungraded listening activity. Review its script and native playback before sharing.</p>}
+              {isOwnedMediaActivityType(aiQuestionType) && <OwnedMediaTemplatePicker type={aiQuestionType as OwnedMediaActivityType} quizId={quizId} value={aiTemplateVersionId} onChange={setAiTemplateVersionId} readOnly={aiLoading} onPinningChange={setTemplatePinning} />}
               <div className="form-field">
                 <label>Custom Prompt {aiLoIndex === -1 ? '(required)' : '(optional)'}</label>
                 <textarea

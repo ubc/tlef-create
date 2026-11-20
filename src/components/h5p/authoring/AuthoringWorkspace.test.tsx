@@ -12,7 +12,7 @@ vi.mock('../../../hooks/useSSE', () => ({ useSSE: mocks.stream }));
 vi.mock('../../../hooks/usePubSub', () => ({ usePubSub: () => ({ publish: mocks.publish }) }));
 vi.mock('../../system-dialog/SystemDialogProvider', () => ({ useSystemDialog: () => ({ showConfirm: mocks.confirm }) }));
 vi.mock('../../SourceReferencePreviewModal', () => ({ default: () => <div>Source preview</div> }));
-vi.mock('../StudioPreview', () => ({ default: ({ contentId }: { contentId: string }) => <div data-testid="preview">{contentId}</div> }));
+vi.mock('../StudioPreview', () => ({ default: ({ contentId, requiresMicrophone }: { contentId: string; requiresMicrophone?: boolean }) => <div data-testid="preview" data-microphone={!!requiresMicrophone}>{contentId}</div> }));
 const saved: AuthoringSession = {
   id: 'task1', title: 'Water activity', courseId: 'course1', quizId: 'quiz1', materialIds: ['material1'], instructions: 'Teach water.',
   autoApprove: false, revision: 4, status: 'awaiting_approval', error: '', currentVersionId: null, candidateVersionId: null,
@@ -38,6 +38,39 @@ beforeEach(() => {
   mocks.list.mockResolvedValue({ data: { sessions: [] } });
   mocks.get.mockResolvedValue({ data: { session: structuredClone(saved) } });
   mocks.command.mockResolvedValue({ data: { session: { ...saved, status: 'working', run: { id: 'run2', status: 'queued', checkpoint: 'start' } } } });
+});
+
+describe('checked activity preview permission wiring', () => {
+  it.each(['audio-recorder', 'speak-the-words', 'arithmetic-quiz', 'audio-recorder-injected'])('derives the prepared parent policy from checked API question type %s', async type => {
+    mocks.get.mockResolvedValue({ data: { session: { ...saved, status: 'needs_attention',
+      assistant: { ...saved.assistant, status: 'failed', generation: { requestId: 'checked-batch', readyCount: 1, totalQuestions: 2,
+        items: [{ index: 0, status: 'ready' }], questions: [{ id: 'q1', index: 1, type, text: 'Use the checked source task.', sourceReferences: [] }] } } } } });
+    mount('task1');
+    fireEvent.click(await screen.findByRole('button', { name: /Question set preview/ }));
+    const frame = await screen.findByTitle('Checked question set preview');
+    expect(frame).toHaveAttribute('sandbox', type === 'audio-recorder' ? 'allow-scripts allow-same-origin allow-downloads' : 'allow-scripts');
+    expect(frame).toHaveAttribute('allow', ['audio-recorder', 'speak-the-words'].includes(type) ? 'fullscreen; microphone *' : 'fullscreen');
+    expect(mocks.command).not.toHaveBeenCalled();
+  });
+
+  it('uses the actually viewed collection questions, preventing current generation state from granting an older text version microphone access', async () => {
+    const version = (id: string, number: number, type: string) => ({ id, number, parentId: null, restoredFromId: null, contentId: id, title: id,
+      summary: '', changes: [], representation: 'course-linked', state: 'accepted', createdAt: '2026-10-14', library: 'H5P.Column 1.18',
+      questions: [{ id: `${id}-q`, index: 1, type, text: 'Checked task', sourceReferences: [] }] });
+    mocks.get.mockResolvedValue({ data: { session: { ...saved, status: 'ready', currentVersionId: 'plain',
+      versions: [version('recording', 1, 'audio-recorder'), version('plain', 2, 'course-presentation')],
+      assistant: { ...saved.assistant, generation: { requestId: 'later-batch', readyCount: 1, totalQuestions: 1, items: [],
+        questions: [{ id: 'future-q', index: 1, type: 'audio-recorder', text: 'Later recording task', sourceReferences: [] }] } } } } });
+    mount('task1');
+    fireEvent.click(await screen.findByRole('button', { name: /Question set preview/ }));
+    expect(screen.getByTestId('preview')).toHaveTextContent('plain');
+    expect(screen.getByTestId('preview')).toHaveAttribute('data-microphone', 'false');
+    fireEvent.change(screen.getByRole('combobox', { name: 'Viewing' }), { target: { value: 'recording' } });
+    expect(screen.getByTestId('preview')).toHaveTextContent('recording');
+    expect(screen.getByTestId('preview')).toHaveAttribute('data-microphone', 'true');
+    fireEvent.change(screen.getByRole('combobox', { name: 'Viewing' }), { target: { value: 'plain' } });
+    expect(screen.getByTestId('preview')).toHaveAttribute('data-microphone', 'false');
+  });
 });
 
 describe('material search recovery', () => {
@@ -834,9 +867,10 @@ describe('Studio AI workspace', () => {
     mocks.create.mockResolvedValue({ data: { session: saved } });
     mount(undefined, '');
     fireEvent.change(screen.getByRole('textbox', { name: 'Message Studio AI' }), { target: { value: 'Brainstorm LOs for introductory mechanics.' } });
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Start teaching discussion' })).toBeEnabled());
-    fireEvent.click(screen.getByRole('button', { name: 'Start teaching discussion' }));
-    await waitFor(() => expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ mode: 'explore', materialIds: [], objectiveIds: [], autoApprove: false, instructions: 'Brainstorm LOs for introductory mechanics.' })));
+    // New conversations start in Build activity so a request runs to completion.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start learning activity' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Start learning activity' }));
+    await waitFor(() => expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ mode: 'build', materialIds: [], objectiveIds: [], autoApprove: false, instructions: 'Brainstorm LOs for introductory mechanics.' })));
   });
   it('opens context tools beside an @ mention, attaches an LO, and previews it', async () => {
     mount();
@@ -1003,5 +1037,30 @@ describe('Studio AI workspace', () => {
     const steps = await screen.findByLabelText('Task steps');
     expect(steps).toHaveTextContent('Worked for 48s');
     expect(steps).not.toHaveTextContent('25m');
+  });
+});
+
+describe('build suggestion during exploration', () => {
+  const exploring = (messages: AuthoringSession['messages']) => ({ ...saved, mode: 'explore', status: 'exploring', assistant: null, messages } as AuthoringSession);
+  it('switches to Build activity with one click when the agent proposes building', async () => {
+    mocks.get.mockResolvedValue({ data: { session: exploring([
+      { id: 'u1', role: 'user', text: 'Create 5 questions about evaporation.', createdAt: '2026-11-19' },
+      { id: 'a1', role: 'assistant', text: 'This conversation is set to Explore teaching idea.', suggestedMode: 'build', createdAt: '2026-11-19' }
+    ]) } });
+    mount('task1');
+    fireEvent.click(await screen.findByRole('button', { name: 'Build activity now' }));
+    await waitFor(() => expect(mocks.command).toHaveBeenCalledTimes(1));
+    expect(mocks.command.mock.calls[0][1]).toBe('message');
+    expect(mocks.command.mock.calls[0][2]).toMatchObject({ mode: 'build', text: expect.stringContaining('Build') });
+  });
+
+  it('hides the suggestion once a newer message exists', async () => {
+    mocks.get.mockResolvedValue({ data: { session: exploring([
+      { id: 'a1', role: 'assistant', text: 'Switch to build?', suggestedMode: 'build', createdAt: '2026-11-19' },
+      { id: 'u2', role: 'user', text: 'Let us keep discussing.', createdAt: '2026-11-19' }
+    ]) } });
+    mount('task1');
+    await screen.findByText('Let us keep discussing.');
+    expect(screen.queryByRole('button', { name: 'Build activity now' })).toBeNull();
   });
 });

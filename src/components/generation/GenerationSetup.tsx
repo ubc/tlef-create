@@ -16,7 +16,7 @@ const LAYOUT_COPY: Record<TargetFormat, { caption: string; detail: string }> = {
   'question-set': { caption: 'A sequence of questions', detail: 'Students move through questions, then see their score and feedback.' },
   'interactive-book': { caption: 'Chapters and pages', detail: 'Students use a chapter menu to explore a structured, multi-page activity.' },
   column: { caption: 'One scrolling page', detail: 'Students scroll through text and mixed activities stacked vertically.' },
-  standalone: { caption: 'One focused activity', detail: 'A dedicated player for a Branching Scenario, crossword, or paragraph-sorting task.' },
+  standalone: { caption: 'One focused activity', detail: 'A dedicated native player for one text activity, reflection, presentation, or learning game.' },
   'mixed-activity': { caption: 'CREATE’s Canvas player', detail: 'Students launch a mixed activity from Canvas through LTI, rather than a standard H5P container.' }
 };
 

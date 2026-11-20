@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useId, type ReactNode } from 'react';
 import { Upload, Link, FileText, X, Plus, Loader2, Eye, RotateCcw } from 'lucide-react';
 import { usePubSub } from '../hooks/usePubSub';
 import { useFeatureOnboarding } from '../hooks/useFeatureOnboarding';
@@ -32,6 +32,8 @@ interface MaterialUploadProps {
   onRemoveMaterial: (id: string) => void;
   onMaterialReprocessed?: () => void | Promise<void>;
   embedded?: boolean;
+  compact?: boolean;
+  panelStatus?: ReactNode;
 }
 
 const MaterialUpload = ({
@@ -40,8 +42,11 @@ const MaterialUpload = ({
   onAddMaterial,
   onRemoveMaterial,
   onMaterialReprocessed,
-  embedded = false
+  embedded = false,
+  compact = false,
+  panelStatus
 }: MaterialUploadProps) => {
+  const titleId = useId();
   const [submittingType, setSubmittingType] = useState<'url' | 'text' | null>(null);
   const [urlInput, setUrlInput] = useState('');
   const [textInput, setTextInput] = useState('');
@@ -168,25 +173,28 @@ const MaterialUpload = ({
     });
   };
 
-  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+  const handleDragOver = (e: React.DragEvent<HTMLElement>) => {
+    if (!e.currentTarget.contains(e.target as Node) || !e.dataTransfer.types.includes('Files')) return;
     e.preventDefault();
     e.stopPropagation();
+    e.dataTransfer.dropEffect = 'copy';
     setIsDragOver(true);
   };
 
-  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    e.stopPropagation();
+  const handleDragLeave = (e: React.DragEvent<HTMLElement>) => {
+    if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
     setIsDragOver(false);
   };
 
-  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+  const handleDrop = (e: React.DragEvent<HTMLElement>) => {
+    if (!e.currentTarget.contains(e.target as Node)) return;
+    const { files, types } = e.dataTransfer;
+    if (!files.length && !types.includes('Files')) return;
     e.preventDefault();
     e.stopPropagation();
     setIsDragOver(false);
 
-    const files = e.dataTransfer.files;
-    if (files && files.length > 0) {
+    if (files.length > 0) {
       processFiles(files);
     }
   };
@@ -258,9 +266,23 @@ const MaterialUpload = ({
 
   // Use materials directly since we don't have uploading files anymore
   const allMaterials = materials;
+  const Container = compact ? 'section' : 'div';
 
   return (
-      <div className={`material-upload ${embedded ? 'material-upload-embedded' : ''}`}>
+      <Container
+        className={`material-upload ${embedded ? 'material-upload-embedded' : ''}${compact ? ' material-upload-compact course-workspace-section course-workspace-materials' : ''}${compact && isDragOver ? ' material-panel-drag-over' : ''}`}
+        aria-labelledby={compact ? titleId : undefined}
+        tabIndex={compact ? 0 : undefined}
+        onDragOver={compact ? handleDragOver : undefined}
+        onDragLeave={compact ? handleDragLeave : undefined}
+        onDrop={compact ? handleDrop : undefined}
+      >
+        {compact && (
+          <div className="course-workspace-section-heading">
+            <h3 id={titleId}>Course Materials</h3>
+            {panelStatus}
+          </div>
+        )}
         <div className={embedded ? 'material-upload-content' : 'card'}>
           {!embedded && (
             <div className="card-header">
@@ -273,7 +295,7 @@ const MaterialUpload = ({
 
           {/* Upload Actions */}
           <div className="upload-actions">
-            <div
+            {!compact && <div
                 className={`upload-zone ${isDragOver ? 'drag-over' : ''}`}
                 onClick={() => fileInputRef.current?.click()}
                 onDragOver={handleDragOver}
@@ -283,7 +305,7 @@ const MaterialUpload = ({
               <Upload size={24} />
               <p>{isDragOver ? 'Drop files here' : 'Click to upload files or drag and drop'}</p>
               <span className="upload-hint">PDF, DOCX files accepted</span>
-            </div>
+            </div>}
 
             <input
                 ref={fileInputRef}
@@ -295,6 +317,17 @@ const MaterialUpload = ({
             />
 
             <div className="upload-buttons">
+              {compact && (
+                <button
+                  type="button"
+                  className={`btn btn-outline compact-file-upload ${isDragOver ? 'drag-over' : ''}`}
+                  onClick={() => fileInputRef.current?.click()}
+                  title="Upload or drop PDF and Word files"
+                >
+                  <Upload size={16} />
+                  {isDragOver ? 'Drop files here' : 'Upload files'}
+                </button>
+              )}
               {folderId && <button type="button" className="btn btn-outline" onClick={() => setShowCanvasImport(true)}>Import from Canvas</button>}
               <button
                   className="btn btn-outline"
@@ -435,7 +468,7 @@ const MaterialUpload = ({
               onSkip={materialsTutorial.skipAll}
             >
               <div className="materials-list">
-                <h4>Materials ({materials.length})</h4>
+                {!compact && <h4>Materials ({materials.length})</h4>}
                 <div className="materials-grid">
                   {allMaterials.map((material) => {
                     const isProcessing = material.processingStatus === 'pending' || material.processingStatus === 'processing';
@@ -447,7 +480,7 @@ const MaterialUpload = ({
                         <div className="material-info">
                           {getFileIcon(material.type)}
                           <div className="material-details">
-                            <div className="material-name">{material.name}</div>
+                            <div className="material-name" title={material.name}>{material.name}</div>
                             <div className="material-meta">
                               {material.type.toUpperCase()} • {material.uploadDate}
                               {material.canvasSource && <span> · Canvas {material.canvasSource.resourceType}</span>}
@@ -522,7 +555,7 @@ const MaterialUpload = ({
             />
           )}
         </div>
-      </div>
+      </Container>
   );
 };
 

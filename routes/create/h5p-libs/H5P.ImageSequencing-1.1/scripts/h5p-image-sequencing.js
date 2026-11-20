@@ -63,7 +63,10 @@ H5P.ImageSequencing = (function (EventDispatcher, $, UI) {
       definition.correctResponsesPattern = [];
       definition.choices = [];
 
-      that.sequencingCards.forEach(function (card, index) {
+      const sourceOrder = that.sequencingCards.slice().sort(function (a, b) {
+        return a.seqNo - b.seqNo;
+      });
+      sourceOrder.forEach(function (card, index) {
         definition.choices[index] = {
           'id': 'item_' + card.uniqueId + '',
           'description': {
@@ -98,7 +101,7 @@ H5P.ImageSequencing = (function (EventDispatcher, $, UI) {
         if (response !== '') {
           response += '[,]';
         }
-        response += 'item_' + card.seqNo;
+        response += 'item_' + card.uniqueId;
       });
 
       xAPIEvent.setScoredResult(score, maxScore, that, true, success);
@@ -143,6 +146,8 @@ H5P.ImageSequencing = (function (EventDispatcher, $, UI) {
           card.audio.stop();
           card.$audio.find('.h5p-audio-inner').addClass(
             'audio-disabled');
+          card.$audio.find('.h5p-audio-minimal-button')
+            .prop('disabled', true).attr('aria-disabled', 'true');
         }
       });
     };
@@ -156,6 +161,7 @@ H5P.ImageSequencing = (function (EventDispatcher, $, UI) {
       that.isRefresh = true;
       that.isShowSolution = false;
       that.isGamePaused = false;
+      that.isSubmitted = false;
 
       that.score = 0;
       that.$progressBar.reset();
@@ -209,6 +215,8 @@ H5P.ImageSequencing = (function (EventDispatcher, $, UI) {
           });
           card.on('next', createItemChangeFocusHandler(1));
           card.on('prev', createItemChangeFocusHandler(-1));
+          card.on('first', createItemBoundaryFocusHandler(-1));
+          card.on('last', createItemBoundaryFocusHandler(1));
         }
         if (that.isShowSolution) {
           card.setSolved();
@@ -427,6 +435,7 @@ H5P.ImageSequencing = (function (EventDispatcher, $, UI) {
      */
     that.resetTask = function () {
       that.isRetry = true;
+      that.isAttempted = false;
       that.timer.reset();
       that.counter.reset();
       H5P.shuffleArray(that.sequencingCards);
@@ -499,6 +508,34 @@ H5P.ImageSequencing = (function (EventDispatcher, $, UI) {
               nextItem.setFocus();
             }
           }
+        }
+      };
+    };
+
+    /**
+     * Extend native adjacent movement to the first or last card.
+     * Unselected or paused cards only change focus.
+     */
+    const createItemBoundaryFocusHandler = function (direction) {
+      return function () {
+        const currentItem = this;
+        const currentIndex = that.sequencingCards.indexOf(currentItem);
+        const targetIndex = direction < 0 ? 0 : that.numCards - 1;
+        if (currentIndex === -1 || currentIndex === targetIndex) {
+          return;
+        }
+        if (currentItem.isSelected && !that.isGamePaused) {
+          const moveAdjacent = createItemChangeFocusHandler(direction);
+          for (let remaining = Math.abs(targetIndex - currentIndex); remaining > 0; remaining--) {
+            moveAdjacent.call(currentItem);
+          }
+        }
+        else {
+          if (currentItem.isSelected) {
+            currentItem.setSelected();
+          }
+          currentItem.makeUntabbable();
+          that.sequencingCards[targetIndex].setFocus();
         }
       };
     };

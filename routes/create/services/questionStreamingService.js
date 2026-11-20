@@ -6,11 +6,21 @@
 import sseService from './sseService.js';
 import llmService from './llmService.js';
 import questionMemoryService from './questionMemoryService.js';
+import { isOwnedMediaActivityType } from './ownedMediaActivityContracts.js';
 import { buildRejectedNoveltyDraft } from './questionNoveltyDiagnostic.js';
 import { formatContentForDatabase } from './questionContentService.js';
 import { assertGenerationActive, generationOutcomeUnconfirmed } from '../utils/generationDeadline.js';
+import { AUDIO_NARRATION_TYPE, audioNarrationNoveltyText } from './audioNarrationContracts.js';
+import { captureAudioNarrationSourceGuard } from './audioNarrationSourceGuard.js';
+import { IFRAME_TEXT_TYPE, iframeTextNoveltyText } from './iframeTextContracts.js';
+import { finalizeReviewedNarration } from './audioNarrationGenerationService.js';
+import { questionReviewIdentity } from './questionReviewContract.js';
 
-class QuestionStreamingService {
+export class QuestionStreamingService {
+  constructor({ captureAudioSources = captureAudioNarrationSourceGuard, finalizeAudio = finalizeReviewedNarration } = {}) {
+    this.captureAudioSources = captureAudioSources;
+    this.finalizeAudio = finalizeAudio;
+  }
   buildPlannedTaskPrompt(plannedTask, attempt = 1) {
     if (!plannedTask) {
       return null;
@@ -51,12 +61,13 @@ class QuestionStreamingService {
     ].join(' ');
   }
 
-  buildSourceReferences(relevantContent = []) {
+  // Retrieval already bounds the supplied evidence; preserve every provided chunk by default.
+  buildSourceReferences(relevantContent = [], maximum = Infinity) {
     const contentArray = Array.isArray(relevantContent)
       ? relevantContent
       : (relevantContent?.chunks || []);
 
-    return contentArray.slice(0, 3).map(chunk => {
+    return contentArray.slice(0, maximum).map(chunk => {
       const metadata = chunk.metadata || {};
       const content = String(chunk.content || chunk.pageContent || chunk.text || '');
       return {
@@ -70,7 +81,9 @@ class QuestionStreamingService {
         excerpt: content.length > 500 ? `${content.substring(0, 500)}...` : content,
         relevanceScore: typeof chunk.score === 'number' ? chunk.score : undefined,
         section: metadata.sectionTitle || metadata.section || '',
-        sectionId: metadata.sectionId || undefined
+        sectionId: metadata.sectionId || undefined,
+        materialImageId: metadata.materialImageId || undefined,
+        materialImageSha256: metadata.materialImageSha256 || undefined
       };
     }).filter(ref => ref.excerpt || ref.materialName);
   }
@@ -91,7 +104,8 @@ class QuestionStreamingService {
     generationContext
   }) {
     console.log(`🎯 Starting streaming generation for question: ${questionId}`);
-    console.log(`🔍 DEBUG - learningObjective received:`, typeof learningObjective, learningObjective);
+    if (questionConfig.questionType === AUDIO_NARRATION_TYPE) console.log('Audio learning objective supplied:', Boolean(learningObjective));
+    else console.log(`🔍 DEBUG - learningObjective received:`, typeof learningObjective, learningObjective);
     console.log(`🔍 DEBUG - quizId:`, quizId);
     console.log(`🔍 DEBUG - userId:`, userId);
     
@@ -123,7 +137,8 @@ class QuestionStreamingService {
 
         if (metadata.partial && textChunk) {
           // Stream the text chunk to the client (real-time streaming)
-          console.log(`📤 Sending text chunk to SSE for ${questionId}: "${textChunk.substring(0, 50)}..."`);
+          if (questionConfig.questionType === AUDIO_NARRATION_TYPE) console.log('Sending Audio draft chunk:', { questionId, characters: textChunk.length });
+          else console.log(`📤 Sending text chunk to SSE for ${questionId}: "${textChunk.substring(0, 50)}..."`);
           const sent = sseService.streamTextChunk(sessionId, questionId, textChunk, {
             totalLength: metadata.totalLength,
             isPartial: true,
@@ -151,7 +166,22 @@ class QuestionStreamingService {
       });
 
       const plannedTask = questionConfig.plannedTask || null;
-      const maxAttempts = questionConfig.maxGenerationAttempts === 1 ? 1 : 3;
+      const isAudio = questionConfig.questionType === AUDIO_NARRATION_TYPE;
+      let audioSources;
+      if (isAudio) {
+        if (typeof generationContext?.assertActive !== 'function') {
+          throw Object.assign(new Error('Generate Audio through an owned persistent question job.'), { code: 'AUDIO_NARRATION_INPUT', status: 400 });
+        }
+        const chunks = Array.isArray(relevantContent) ? relevantContent : relevantContent?.chunks || [];
+        if (chunks.some(chunk => !/^[a-f0-9]{24}$/u.test(String(chunk.metadata?.materialId || '')))) {
+          throw Object.assign(new Error('Audio evidence must identify its owned course material.'), { code: 'AUDIO_NARRATION_SOURCE_CHANGED', status: 409 });
+        }
+        audioSources = await this.captureAudioSources({ owner: String(userId), quizId: String(quizId),
+          materialIds: [...new Set(chunks.map(chunk => String(chunk.metadata.materialId)))],
+          objectiveIds: [...new Set([learningObjective?._id, ...(questionConfig.supportingLearningObjectiveIds || [])].filter(Boolean).map(String))],
+          assertActive: generationContext.assertActive, signal });
+      }
+      const maxAttempts = isAudio || questionConfig.materialImage || isOwnedMediaActivityType(questionConfig.questionType) || questionConfig.maxGenerationAttempts === 1 ? 1 : 3;
       let result = null;
       let finalValidation = { valid: true, reason: 'No planned task validation required' };
       let noveltyResult = {
@@ -198,6 +228,9 @@ class QuestionStreamingService {
 
         const attemptChunks = [];
         const attemptStreamCallback = (textChunk, metadata) => {
+          // Output has begun, so the provider has processed (and cached) the
+          // stable prompt prefix; parallel workers may now reuse it.
+          generationContext?.onFirstOutput?.();
           if (metadata?.partial && textChunk) {
             attemptChunks.push(textChunk);
             onStreamChunk(textChunk, { ...metadata, attempt });
@@ -206,6 +239,9 @@ class QuestionStreamingService {
 
         result = await llmService.generateQuestionStreaming({
           disableGenerationFallback: questionConfig.maxGenerationAttempts === 1,
+          skipAiReview: questionConfig.skipAiReview === true,
+          reviewAdvisory: questionConfig.reviewAdvisory === true,
+          ...(typeof questionConfig.reviewContext === 'string' && { reviewContext: questionConfig.reviewContext }),
           repairDraft: questionConfig.repairDraft, repairObservation: questionConfig.repairObservation,
           requiredLearningGoals: questionConfig.requiredLearningGoals,
           learningObjective: learningObjective?.text || (typeof learningObjective === 'string' ? learningObjective : null),
@@ -216,7 +252,11 @@ class QuestionStreamingService {
           previousQuestions: questionConfig.previousQuestions || [],
           customPrompt,
           instructorPrompt: questionConfig.instructorPrompt ?? questionConfig.customPrompt ?? '',
-          userId,
+          userId, quizId, questionId, requestId: generationContext?.requestId || questionConfig.requestId,
+          ...(isAudio && { sourceContractSignature64: audioSources.sourceContractSignature64,
+            sourceReferences: this.buildSourceReferences(relevantContent, Infinity) }),
+          nativeTemplateVersionId: questionConfig.nativeTemplateVersionId,
+          ...(questionConfig.materialImage && { materialImage: questionConfig.materialImage, materialIds: generationContext?.materialIds, guard: generationContext?.assertActive }),
           llmConfig: resolvedLLMConfig,
           selectionMode: questionConfig.selectionMode,
           branchingLayers: questionConfig.branchingLayers ?? 2,
@@ -241,7 +281,8 @@ class QuestionStreamingService {
             finalValidation.reason,
             `Stay strictly within the assigned slice "${plannedTask?.sliceLabel}".`
           ].join(' ');
-          console.warn(`[${questionId}] Planned slice validation failed on attempt ${attempt}: ${finalValidation.reason}`);
+          if (isAudio) console.warn('Audio planned-slice validation failed:', { questionId, attempt });
+          else console.warn(`[${questionId}] Planned slice validation failed on attempt ${attempt}: ${finalValidation.reason}`);
           sseService.streamQuestionProgress(sessionId, questionId, {
             status: 'slice-retry',
             message: finalValidation.reason,
@@ -255,7 +296,9 @@ class QuestionStreamingService {
         // Branching Scenario uses a fixed database title. Compare the actual
         // decisions instead, otherwise every regenerated scenario looks like
         // the same question before its content is even considered.
-        const noveltyCandidate = questionConfig.questionType === 'branching-scenario'
+        const noveltyCandidate = isAudio ? audioNarrationNoveltyText(result.questionData)
+          : questionConfig.questionType === IFRAME_TEXT_TYPE ? iframeTextNoveltyText(result.questionData)
+          : questionConfig.questionType === 'branching-scenario'
           ? [result.questionData.content?.introText,
             ...(result.questionData.content?.nodes || []).map(node => node.question)]
             .filter(Boolean).join(' ') || result.questionData.questionText
@@ -264,9 +307,10 @@ class QuestionStreamingService {
           sessionId,
           questionId,
           candidate: noveltyCandidate,
-          existingQuestions: questionConfig.duplicateCheckQuestions
+          existingQuestions: (questionConfig.duplicateCheckQuestions
             || questionConfig.previousQuestions
-            || []
+            || []).map(question => questionConfig.questionType === IFRAME_TEXT_TYPE && question.type === IFRAME_TEXT_TYPE
+              ? { ...question, questionText: iframeTextNoveltyText(question) } : question)
         });
         assertGenerationActive(signal);
 
@@ -315,6 +359,26 @@ class QuestionStreamingService {
       if (!result?.success) {
         throw Object.assign(new Error(finalFailureReason), { code: finalFailureCode, repairContext,
           ...(finalFailureCode === 'QUESTION_DUPLICATE_DETECTED' && rejectedNoveltyDraft ? { rejectedDraft: rejectedNoveltyDraft } : {}) });
+      }
+
+      if (isAudio) {
+        // Speech is a separate paid operation. Only a reviewed draft accepted
+        // by both application checks can reach it; the immutable receipt must
+        // still identify that same draft and the current owned source scope.
+        const acceptedIdentity = questionReviewIdentity(result.questionData), acceptedNotes = result.questionData.explanation;
+        const metadata = result.questionData.generationMetadata || {};
+        if (metadata.sourceContractSignature64 !== audioSources.sourceContractSignature64) {
+          throw Object.assign(new Error('The reviewed Audio draft belongs to a different source contract.'), { code: 'AUDIO_NARRATION_SOURCE_CHANGED', status: 409 });
+        }
+        result = await this.finalizeAudio({ owner: String(userId), scopeKind: 'quiz', scopeId: String(quizId),
+          receiptId: metadata.audioNarrationGenerationReceiptId, sourceContractSignature64: audioSources.sourceContractSignature64, signal,
+          guard: async saved => {
+            assertGenerationActive(signal);
+            if (!finalValidation.valid || !noveltyResult.novel || questionReviewIdentity(saved.questionData) !== acceptedIdentity
+              || saved.questionData.explanation !== acceptedNotes) return false;
+            return audioSources.guard();
+          } });
+        assertGenerationActive(signal);
       }
 
       console.log(`[${questionId}] LLM returned, success=${result.success}`);
@@ -398,7 +462,7 @@ class QuestionStreamingService {
         const subObjective = generateSubObjective(learningObjective, questionType);
         const focusArea = questionConfig.focusArea || extractFocusArea(subObjective);
         const complexity = determineComplexity(subObjective, questionType);
-        const sourceReferences = this.buildSourceReferences(relevantContent);
+        const sourceReferences = [...this.buildSourceReferences(relevantContent), ...(result.questionData.sourceReferences || []), ...(result.questionData.generationMetadata?.sourceReferences || [])].filter((ref, index, all) => all.findIndex(item => JSON.stringify(item) === JSON.stringify(ref)) === index);
 
         const newQuestion = new Question({
           ...(generationContext ? { _id: generationContext.savedQuestionId, generationJob: generationContext.jobId } : {}),
@@ -419,8 +483,13 @@ class QuestionStreamingService {
             instructorPrompt: questionConfig.instructorPrompt || undefined,
             supportingLearningObjectives: questionConfig.supportingLearningObjectiveIds || [],
             useCustomPromptOnly: questionConfig.useCustomPromptOnly === true,
+            nativeTemplateVersionId: result.questionData.generationMetadata?.nativeTemplateVersionId || questionConfig.nativeTemplateVersionId,
+            materialImageGenerationReceiptId: result.questionData.generationMetadata?.materialImageGenerationReceiptId,
+            ...(isAudio && { audioNarrationGenerationReceiptId: result.questionData.generationMetadata?.audioNarrationGenerationReceiptId,
+              sourceContractSignature64: audioSources.sourceContractSignature64 }),
             qualityReview: result.questionData.generationMetadata?.qualityReview,
             reviewSummary: result.questionData.generationMetadata?.reviewSummary,
+            reviewFlags: result.questionData.generationMetadata?.reviewFlags,
             generatedFrom: sourceReferences
               .map(ref => ref.materialId)
               .filter(Boolean),
@@ -456,6 +525,7 @@ class QuestionStreamingService {
           const DB_SAVE_TIMEOUT = 30000; // 30 seconds
           assertGenerationActive(signal);
           await generationContext?.assertActive();
+          if (isAudio) await audioSources.guard();
           beginPersistence?.();
           const savePromise = newQuestion.save();
           let saveTimer;
@@ -468,14 +538,15 @@ class QuestionStreamingService {
           } finally {
             clearTimeout(saveTimer);
           }
-          console.log(`[${questionId}] Question saved: ${savedQuestion._id}`);
+          const persistenceMessage = generationContext ? 'Checked draft staged for batch publication' : 'Question saved';
+          console.log(`[${questionId}] ${persistenceMessage}: ${savedQuestion._id}`);
           sseService.streamQuestionProgress(sessionId, questionId, {
             status: 'db-saved',
-            message: `Question saved: ${savedQuestion._id}`
+            message: `${persistenceMessage}: ${savedQuestion._id}`
           });
 
-          // A receipt-owned candidate remains invisible until the entire batch
-          // is atomically published through Quiz.questions by the job service.
+          // A receipt-owned candidate remains invisible until the job service
+          // atomically publishes the accepted questions through Quiz.questions.
           if (!generationContext) {
           // Add question to quiz using the proper method (like in main branch)
           console.log(`[${questionId}] Finding quiz...`);
@@ -537,7 +608,7 @@ class QuestionStreamingService {
             options: savedQuestion.options,
             correctAnswer: savedQuestion.correctAnswer,
             explanation: savedQuestion.explanation,
-            content: savedQuestion.content,
+            content: isOwnedMediaActivityType(savedQuestion.type) ? savedQuestion.toJSON().content : savedQuestion.content,
             difficulty: savedQuestion.difficulty,
             streamingGenerated: true,
             ...(generationContext ? { staged: true } : {})

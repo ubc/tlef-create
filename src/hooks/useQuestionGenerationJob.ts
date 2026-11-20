@@ -62,7 +62,7 @@ export function useQuestionGenerationJob(
     if (pending.current?.requestId === next.requestId) {
       const waiting = pending.current;
       pending.current = null;
-      if (next.status === 'succeeded') waiting.resolve(next);
+      if (next.status === 'succeeded' || next.status === 'partial') waiting.resolve(next);
       else waiting.reject(Object.assign(new Error(next.message || 'Generation did not publish. Your saved questions were preserved.'), { code: 'GENERATION_JOB_FAILED' }));
     }
     if (watched.current === next.requestId && notified.current !== next.requestId) {
@@ -133,7 +133,8 @@ export function useQuestionGenerationJob(
     };
   }, [quizId, key, refresh]);
 
-  const start = useCallback((configs: StreamingQuestionConfig[], mode: 'append' | 'replace' = 'append'): Promise<QuestionGenerationJob> => {
+  const start = useCallback((configs: StreamingQuestionConfig[], mode: 'append' | 'replace' = 'append',
+    { retryFromRequestId, skipAiReview }: { retryFromRequestId?: string; skipAiReview?: boolean } = {}): Promise<QuestionGenerationJob> => {
     if (scope.current.quizId !== quizId || scope.current.key !== key) return Promise.reject(new Error('The learning object changed. Start generation from the current page.'));
     if (busy.current || pending.current) return Promise.reject(new Error('A generation task is active or its status is being checked. Please wait for its result.'));
     const context = scope.current;
@@ -151,7 +152,9 @@ export function useQuestionGenerationJob(
     return new Promise((resolve, reject) => {
       pending.current = { requestId, resolve, reject };
       // Submission happens exactly once. Recovery only reads the receipt.
-      void questionsApi.startQuestionGeneration(context.quizId, sessionId, configs, { requestId, mode }).then(result => {
+      void questionsApi.startQuestionGeneration(context.quizId, sessionId, configs, {
+        requestId, mode, ...(retryFromRequestId && { retryFromRequestId }), ...(skipAiReview && { skipAiReview })
+      }).then(result => {
         if (scope.current !== context || request.current !== requestId) return;
         accept(result.job);
       }).catch(error => {
@@ -189,5 +192,19 @@ export function useQuestionGenerationJob(
     }
   }, [accept]);
 
-  return { job, isBusy, recoveryMessage, unregistered, closeUnregistered, start, refresh };
+  const stop = useCallback(async () => {
+    const context = scope.current;
+    const requestId = request.current;
+    if (!requestId || currentJob.current?.status !== 'running') return;
+    try {
+      const next = await questionsApi.stopQuestionGeneration(requestId);
+      if (scope.current === context && request.current === requestId) accept(next);
+    } catch {
+      if (scope.current === context && request.current === requestId && busy.current) {
+        setRecoveryMessage('The stop request could not be confirmed. Check task status before starting another generation.');
+      }
+    }
+  }, [accept]);
+
+  return { job, isBusy, recoveryMessage, unregistered, closeUnregistered, start, refresh, stop };
 }

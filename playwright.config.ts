@@ -23,6 +23,7 @@ export default defineConfig({
       url: 'http://localhost:8051/health',
       reuseExistingServer: false,
       timeout: 120_000,
+      gracefulShutdown: { signal: 'SIGTERM', timeout: 30_000 },
       stdout: 'ignore',
       stderr: 'pipe'
     },

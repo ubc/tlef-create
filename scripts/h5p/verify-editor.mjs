@@ -5,6 +5,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import express from 'express';
 import { chromium } from '@playwright/test';
+import { mountAcceptanceEditorSupport } from './editor-support-routes.mjs';
 const require = createRequire(import.meta.url);
 const renderEditor = require('@lumieducation/h5p-server/build/src/renderers/default.js').default;
 const targets = JSON.parse(fs.readFileSync(new URL('../../routes/create/config/h5p-studio-targets.json', import.meta.url)));
@@ -23,6 +24,7 @@ try {
   getEditor().contentTypeCache.get = async () => [];
   const app = express();
   app.use(express.json(), express.urlencoded({ extended: true }), (req, _res, next) => { req.user = user; next(); });
+  mountAcceptanceEditorSupport(app);
   app.get('/editor', async (req, res, next) => {
     try {
       const library = getStudioCatalog().types.find(type => type.library === req.query.library)?.library;

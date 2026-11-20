@@ -2,6 +2,8 @@ import mongoose from 'mongoose';
 import questionTaskSchema from './studioQuestionTaskSchema.js';
 import { validateQuestionTasks } from '../services/studioQuestionTaskPlan.js';
 import { PEDAGOGICAL_APPROACHES, DIFFICULTY_LEVELS, QUIZ_STATUS, QUESTION_TYPES } from '../config/constants.js';
+import { isOwnedMediaActivityType } from '../services/ownedMediaActivityContracts.js';
+import { validateMemoryGamePlanBindings } from '../services/memoryGameGuards.js';
 import { withQuestionMutation } from '../services/questionPublication.js';
 
 const quizSchema = new mongoose.Schema({
@@ -70,6 +72,8 @@ const quizSchema = new mongoose.Schema({
     },
 
     questionTypes: [{
+      nativeTemplateVersionId: { type: String, default: undefined },
+      materialImage: { type: mongoose.Schema.Types.Mixed, default: undefined },
       type: {
         type: String,
         enum: Object.values(QUESTION_TYPES),
@@ -126,7 +130,10 @@ const quizSchema = new mongoose.Schema({
       default: 'column'
     },
 
+    planCleared: { type: Boolean },
     planItems: [{
+      nativeTemplateVersionId: { type: String, default: undefined },
+      materialImage: { type: mongoose.Schema.Types.Mixed, default: undefined },
       type: {
         type: String,
         enum: Object.values(QUESTION_TYPES),
@@ -202,6 +209,11 @@ const quizSchema = new mongoose.Schema({
     }],
 
     aiConfig: {
+      selectedQuestionTypes: {
+        type: [{ type: String, enum: Object.values(QUESTION_TYPES) }],
+        default: undefined,
+        validate: types => types === undefined || (types.length <= 8 && new Set(types).size === types.length)
+      },
       autoRecommendTotalQuestions: {
         type: Boolean,
         default: true
@@ -452,6 +464,16 @@ quizSchema.statics.getByUser = function(userId) {
 };
 
 // Pre-save middleware to update progress before saving
+quizSchema.pre('validate', async function() {
+  const rows = [...(this.settings?.planItems || []), ...(this.settings?.questionTypes || [])]
+    .map(row => row.toObject?.() || row);
+  if (!rows.some(row => isOwnedMediaActivityType(row.type) || row.nativeTemplateVersionId !== undefined)) return;
+  try {
+    await validateMemoryGamePlanBindings(rows, { owner: this.createdBy, quizId: this._id,
+      container: this.settings?.targetFormat || this.containerMode });
+  } catch (error) { this.invalidate('settings.planItems', error.message); }
+});
+
 quizSchema.pre('save', function(next) {
   if (this.isModified('materials') || this.isModified('learningObjectives') || 
       this.isModified('generationPlans') || this.isModified('activePlan') || 

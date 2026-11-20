@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { isOwnedMediaActivityType, ownedMediaActivityLabel, ownedMediaTemplatePlanError, type OwnedMediaActivityType } from '../../constants/ownedMediaActivityTypes';
+import { useState, useEffect, useRef, useCallback, useId } from 'react';
 import { useDispatch, useSelector, useStore } from 'react-redux';
 import { Save, Wand2 } from 'lucide-react';
 import { RootState, AppDispatch } from '../../store';
@@ -11,7 +12,7 @@ import { usePubSub } from '../../hooks/usePubSub';
 import { useSSE } from '../../hooks/useSSE';
 import { useQuestionGenerationJob, isGenerationJobActive } from '../../hooks/useQuestionGenerationJob';
 import GenerationJobStatus from './GenerationJobStatus';
-import { QuestionGenerationProps, PlanItem, AIConfig, StreamingState } from './generationTypes';
+import { QuestionGenerationProps, PlanItem, AIConfig, StreamingState, materialImagePlanFields } from './generationTypes';
 import {
   DeliveryTarget,
   TargetFormat,
@@ -28,9 +29,9 @@ import PlanEditor from './PlanEditor';
 import AIConfigPanel from './AIConfigPanel';
 import GenerationSetup from './GenerationSetup';
 import AIPlanGenerationTrace from './AIPlanGenerationTrace';
+import CoursePromptSettings from '../CoursePromptSettings';
 import StreamingProgress from './StreamingProgress';
 import PromptAnalysisSection from './PromptAnalysisSection';
-import CoursePromptSettings from '../CoursePromptSettings';
 import FeatureCoachmark from '../onboarding/FeatureCoachmark';
 import { useFeatureOnboarding } from '../../hooks/useFeatureOnboarding';
 import { getBlueprintGenerationError } from './blueprintErrorPresentation';
@@ -71,7 +72,7 @@ type QuestionBudgetSummary = {
   }>;
 };
 
-const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, courseId, onQuestionsGenerated, isActive = true }: QuestionGenerationProps) => {
+const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, courseId, onPreview, onQuestionsGenerated, isActive = true }: QuestionGenerationProps) => {
   const dispatch = useDispatch<AppDispatch>();
   const store = useStore<RootState>();
   const questions = useSelector((state: RootState) => selectQuestionsByQuiz(state, quizId));
@@ -80,6 +81,7 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
   const { showConfirm } = useSystemDialog();
   const hasUserSelectedViewRef = useRef(false);
   const restoredSettingsForRef = useRef<string | null>(null);
+  const [settingsReadyFor, setSettingsReadyFor] = useState<string | null>(null);
   const pendingDefaultPlanRef = useRef(false);
 
   // Plan mode state
@@ -87,6 +89,18 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
   const [deliveryTarget, setDeliveryTarget] = useState<DeliveryTarget>('h5p-package');
   const [targetFormat, setTargetFormat] = useState<TargetFormat>('column');
   const [planItems, setPlanItems] = useState<PlanItem[]>([]);
+  const [planCleared, setPlanCleared] = useState(false);
+  const [skipAiReview, setSkipAiReview] = useState(false);
+  const aiReviewHintId = useId();
+  const planRequiresAiReview = planItems.some(item => item.materialImage || item.type === 'audio' || isOwnedMediaActivityType(item.type));
+  const [pinningTemplateRows, setPinningTemplateRows] = useState<string[]>([]);
+  const [pendingMaterialImageRows, setPendingMaterialImageRows] = useState<string[]>([]);
+  const materialImagePendingChanged = useCallback((id: string, pending: boolean) => {
+    setPendingMaterialImageRows(previous => pending ? previous.includes(id) ? previous : [...previous, id] : previous.filter(row => row !== id));
+  }, []);
+  const templatePinningChanged = useCallback((id: string, pinning: boolean) => {
+    setPinningTemplateRows(previous => pinning ? previous.includes(id) ? previous : [...previous, id] : previous.filter(row => row !== id));
+  }, []);
   const [aiConfig, setAIConfig] = useState<AIConfig>({
     totalQuestions: Math.max(30, learningObjectives.length), // At least 1 per LO
     autoRecommendTotalQuestions: true,
@@ -147,21 +161,24 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
   });
 
   useEffect(() => {
+    setSkipAiReview(false);
     setStreamingState({ isStreaming: false, sessionId: null, questionsInProgress: new Map(), completedQuestions: [], totalQuestions: 0, batchStarted: false });
   }, [quizId]);
 
   const ownerId = useSelector((state: RootState) => state.app.user?.id);
   const generationTask = useQuestionGenerationJob(quizId, ownerId, job => {
-    dispatch(setQuestionsGenerating({ generating: false, quizId }));
+    const published = job.status === 'succeeded' || job.status === 'partial';
+    dispatch(setQuestionsGenerating({ generating: false, quizId, publishedCount: published ? job.questionIds.length : 0 }));
     setStreamingState(previous => ({ ...previous, isStreaming: false, sessionId: null, batchStarted: false }));
-    if (job.status === 'succeeded' || job.status === 'partial') {
+    if (published) {
       void reloadQuestions();
       hasUserSelectedViewRef.current = true;
       setCurrentView('results');
-      showNotification(job.status === 'partial' ? 'warning' : 'success', 'Questions Saved', job.status === 'partial' ? `Saved ${job.completedQuestions} of ${job.totalQuestions} checked questions. Return to Studio AI to resume the unfinished items.` : `Saved all ${job.totalQuestions} questions. The task is complete.`);
-      if (isActive) onQuestionsGenerated?.();
+      showNotification(job.status === 'partial' ? 'warning' : 'success', 'Questions Saved', job.status === 'partial' ? `Saved ${job.completedQuestions} of ${job.totalQuestions} questions. Review the unfinished items in Generate Questions.` : `Saved all ${job.totalQuestions} questions. The task is complete.`);
+      if (isActive && job.status === 'succeeded') onQuestionsGenerated?.();
     } else {
-      showNotification('warning', 'Saved Questions Preserved', job.message || 'Generation did not publish. Your previous questions are still available.');
+      const itemMessage = job.status === 'failed' && job.totalQuestions === 1 ? job.items[0]?.message : undefined;
+      showNotification('warning', 'Saved Questions Preserved', itemMessage || job.message || 'Generation did not publish. Your previous questions are still available.');
     }
   });
 
@@ -306,11 +323,12 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
   const initializeDefaultPlan = useCallback((format: TargetFormat) => {
     const fallbackType = getFallbackQuestionType(format);
     if (learningObjectives.length > 0) {
-      const defaultItems: PlanItem[] = learningObjectives.map(lo => ({
+      const objectives = format === 'standalone' ? learningObjectives.slice(0, 1) : learningObjectives;
+      const defaultItems: PlanItem[] = objectives.map(lo => ({
         id: crypto.randomUUID(),
         type: fallbackType,
         learningObjectiveId: lo._id,
-        count: 3,
+        count: format === 'standalone' ? 1 : 3,
         ...(fallbackType === 'multiple-choice' && { selectionMode: 'single' as const })
       }));
       setPlanItems(defaultItems);
@@ -337,6 +355,8 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
 
         setDeliveryTarget(restoredDeliveryTarget);
         setTargetFormat(normalizedTargetFormat);
+        const savedPlanCleared = quiz.settings?.planCleared === true && !quiz.settings.planItems?.length;
+        setPlanCleared(savedPlanCleared);
 
         if (quiz.settings?.planItems && quiz.settings.planItems.length > 0) {
           const items: PlanItem[] = quiz.settings.planItems.map(item => ({
@@ -351,6 +371,8 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
             rationale: item.rationale,
             customPrompt: item.customPrompt,
             useCustomPromptOnly: item.useCustomPromptOnly || !item.learningObjective,
+            ...(isOwnedMediaActivityType(item.type) && { nativeTemplateVersionId: item.nativeTemplateVersionId }),
+            ...materialImagePlanFields(item),
             ...(item.type === 'multiple-choice' && {
               selectionMode: item.selectionMode || 'single'
             }),
@@ -361,15 +383,14 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
             })
           }));
           setPlanItems(items);
+        } else if (savedPlanCleared) {
+          setPlanItems([]);
         } else {
-          // Initialize with default plan
           pendingDefaultPlanRef.current = learningObjectives.length === 0;
           initializeDefaultPlan(normalizedTargetFormat);
         }
 
-        if (quiz.settings?.planMode) {
-          setPlanMode(quiz.settings.planMode);
-        }
+        setPlanMode(quiz.settings?.planMode || 'manual');
 
         if (quiz.settings?.aiConfig) {
           // Merge with defaults to ensure all fields are present
@@ -387,8 +408,10 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
         if (!active) return;
         restoredSettingsForRef.current = quizId;
         pendingDefaultPlanRef.current = learningObjectives.length === 0;
-        console.error('Failed to restore settings:', error);
         initializeDefaultPlan('column');
+        console.error('Failed to restore settings:', error);
+      } finally {
+        if (active) setSettingsReadyFor(quizId);
       }
     };
 
@@ -417,14 +440,10 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
 
   // Save plan
   const handleSavePlan = async (): Promise<boolean> => {
-    if (targetFormat === 'standalone' && (planItems.length !== 1 || planItems[0].count !== 1)) {
-      showNotification(
-        'error',
-        'Standalone needs one activity',
-        'Keep one plan row with a count of one. For a Branching Scenario that covers several learning objectives, select them under “Also cover in this one scenario”.'
-      );
-      return false;
-    }
+    if (pendingMaterialImageRows.length) { showNotification('info', 'Material image required', 'Choose an available material image or turn off Use material image before saving or generating.'); return false; }
+    if (pinningTemplateRows.length) { showNotification('info', 'Media template saving', 'Wait for the saved template version before saving or generating.'); return false; }
+    const templateError = ownedMediaTemplatePlanError(planItems);
+    if (templateError) { showNotification('error', 'Media template required', templateError); return false; }
     const invalidItemIndex = planItems.findIndex(item => {
       const hasLinkedObjective = learningObjectives.some(lo => lo._id === item.learningObjectiveId);
       return !hasLinkedObjective && !item.customPrompt?.trim();
@@ -470,6 +489,7 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
           planMode,
           deliveryTarget,
           targetFormat,
+          planCleared: planItems.length === 0,
           planItems: planItems.map(item => {
             const hasLinkedObjective = learningObjectives.some(lo => lo._id === item.learningObjectiveId);
             const customPrompt = item.customPrompt?.trim();
@@ -487,6 +507,8 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
               ...(rationale && { rationale: rationale.slice(0, 1000) }),
               ...(customPrompt && { customPrompt: customPrompt.slice(0, 4000) }),
               useCustomPromptOnly: !hasLinkedObjective,
+              ...(isOwnedMediaActivityType(item.type) && { nativeTemplateVersionId: item.nativeTemplateVersionId }),
+              ...materialImagePlanFields(item),
               ...(item.type === 'multiple-choice' && {
                 selectionMode: item.selectionMode || 'single'
               }),
@@ -549,8 +571,14 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
         fixedTotalQuestions,
         aiConfig.approach,
         aiConfig.additionalInstructions || undefined,
-        workflowSessionId
+        workflowSessionId,
+        targetFormat
       );
+
+      if (result.planItems.some(item => isOwnedMediaActivityType(item.type))) {
+        const mediaType = result.planItems.find(item => isOwnedMediaActivityType(item.type))!.type;
+        throw new Error(`${ownedMediaActivityLabel(mediaType as OwnedMediaActivityType)} requires a teacher-selected saved media template. Use Manual Mode to select the activity type and its saved template, then generate questions.`);
+      }
 
       const items: PlanItem[] = result.planItems.map(item => ({
         id: crypto.randomUUID(),
@@ -566,6 +594,7 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
       }));
 
       setPlanItems(items);
+      setPlanCleared(false);
       setBlueprintSummary({
         recommendedTotalQuestions: result.recommendedTotalQuestions,
         totalQuestionStrategy: result.totalQuestionStrategy,
@@ -629,6 +658,8 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
 
       return Array(item.count).fill(null).map(() => ({
         questionType: item.type,
+        ...(isOwnedMediaActivityType(item.type) && { nativeTemplateVersionId: item.nativeTemplateVersionId }),
+        ...materialImagePlanFields(item),
         difficulty: item.difficulty || 'moderate',
         learningObjective: lo?.text || '',
         learningObjectiveId: item.learningObjectiveId || undefined,
@@ -651,7 +682,8 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
     });
   };
 
-  const startQuestionGeneration = (mode: GenerationMode) => {
+  const startQuestionGeneration = (mode: GenerationMode, retryFromRequestId?: string,
+    skipReview = skipAiReview) => {
     const questionConfigs = buildQuestionConfigs();
     setStreamingState({
       isStreaming: true, sessionId: null, questionsInProgress: new Map(),
@@ -659,7 +691,11 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
     });
     dispatch(setQuestionsGenerating({ generating: true, quizId }));
     window.setTimeout(() => streamingProgressRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 100);
-    void generationTask.start(questionConfigs, mode === 'replace' ? 'replace' : 'append').catch(error => {
+    const jobMode = mode === 'replace' ? 'replace' : 'append';
+    const startJob = retryFromRequestId || skipReview
+      ? generationTask.start(questionConfigs, jobMode, { retryFromRequestId, skipAiReview: skipReview })
+      : generationTask.start(questionConfigs, jobMode);
+    void startJob.catch(error => {
       if (error?.code === 'GENERATION_JOB_FAILED' || error?.code === 'GENERATION_OUTCOME_UNCONFIRMED') return;
       showNotification('error', 'Generation Not Started', error instanceof Error ? error.message : 'Could not start generation.');
       setStreamingState(previous => ({ ...previous, isStreaming: false }));
@@ -667,13 +703,14 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
     });
   };
 
+  const replacementBlocked = (mode: GenerationMode) => {
+    if (mode !== 'replace' || !selectHasReviewDrafts(store.getState(), quizId)) return false;
+    showNotification('warning', 'Unsaved Review Edits', 'Save, cancel, or recover your edits in Review before replacing questions. You can still add new questions.');
+    return true;
+  };
+
   const executeGeneration = async (mode: GenerationMode) => {
-    const replacementBlocked = () => {
-      if (mode !== 'replace' || !selectHasReviewDrafts(store.getState(), quizId)) return false;
-      showNotification('warning', 'Unsaved Review Edits', 'Save, cancel, or recover your edits in Review before replacing questions. You can still add new questions.');
-      return true;
-    };
-    if (replacementBlocked()) return;
+    if (replacementBlocked(mode)) return;
     setIsPreparingGeneration(true);
     try {
       const planSaved = await handleSavePlan();
@@ -685,10 +722,11 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
 
       // A draft can open in Review while saving the Blueprint or checking
       // readiness. Read the current shared state at the actual start boundary.
-      if (replacementBlocked()) return;
+      if (replacementBlocked(mode)) return;
 
       setShowGenerationModeModal(false);
       startQuestionGeneration(mode);
+      setSkipAiReview(false);
     } catch (error) {
       console.error('Failed to prepare generation:', error);
       showNotification('error', 'Generation Failed', error instanceof Error
@@ -724,6 +762,12 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
   // Handle plan items change
   const handlePlanItemsChange = (items: PlanItem[]) => {
     setPlanItems(items);
+    setPlanCleared(items.length === 0);
+    if (!items.length) {
+      setBlueprintSummary(null);
+      setPinningTemplateRows([]);
+      setPendingMaterialImageRows([]);
+    }
     setHasUnsavedChanges(true);
   };
 
@@ -743,6 +787,8 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
         return {
           ...item,
           type: fallbackType,
+          nativeTemplateVersionId: undefined,
+          materialImage: undefined,
           selectionMode: fallbackType === 'multiple-choice'
             ? (item.selectionMode || 'single')
             : undefined,
@@ -865,6 +911,9 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
 
   // Render
   const hasQuestions = questions.length > 0;
+  const planControlsDisabled = settingsReadyFor !== quizId || generationTask.isBusy || streamingState.isStreaming
+    || isGeneratingPlan || isChangingFormat || isSaving || isPreparingGeneration
+    || pinningTemplateRows.length > 0 || pendingMaterialImageRows.length > 0;
   const totalPlannedQuestions = planItems.reduce((sum, item) => sum + item.count, 0);
   const showResultsView = currentView === 'results' && hasQuestions;
 
@@ -897,7 +946,7 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
   const handleGoBackToPlan = () => {
     hasUserSelectedViewRef.current = true;
     focusConfigurationRef.current = true;
-    const reconciledPlanItems = reconcilePlanItemsWithQuestions(planItems, questions);
+    const reconciledPlanItems = planCleared ? planItems : reconcilePlanItemsWithQuestions(planItems, questions);
     if (reconciledPlanItems.some((item, index) => (
       item.id !== planItems[index]?.id
       || item.count !== planItems[index]?.count
@@ -917,14 +966,33 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
     setCurrentView('results');
   };
 
+  const job = generationTask.job;
+  const canRetry = !generationTask.isBusy && !hasUnsavedChanges && !isSaving && !isChangingFormat && !isPreparingGeneration
+    && !pinningTemplateRows.length && !pendingMaterialImageRows.length
+    && (job?.status === 'failed' || job?.status === 'partial') && job.completedQuestions > 0
+    && planItems.length > 0 && planItems.reduce((count, item) => count + item.count, 0) === job.totalQuestions;
+  const jobStatus = <GenerationJobStatus
+    job={job}
+    busy={generationTask.isBusy}
+    message={generationTask.recoveryMessage}
+    onRefresh={generationTask.refresh}
+    onStop={generationTask.stop}
+    onCloseUnregistered={generationTask.unregistered ? generationTask.closeUnregistered : undefined}
+    onRetry={canRetry ? () => {
+      const mode = job.mode === 'replace' ? 'replace' : 'add';
+      if (!replacementBlocked(job.status === 'partial' ? 'replace' : mode)) startQuestionGeneration(mode, job.requestId, job.skipAiReview === true);
+    } : undefined}
+  />;
+
   // Show streaming progress
   if (streamingState.isStreaming) {
     return (
       <div ref={streamingProgressRef} className="question-generation">
-        <GenerationJobStatus job={generationTask.job} busy={generationTask.isBusy} message={generationTask.recoveryMessage} onRefresh={generationTask.refresh} onCloseUnregistered={generationTask.unregistered ? generationTask.closeUnregistered : undefined} />
+        {jobStatus}
         <StreamingProgress
           streamingState={streamingState}
           connectionStatus={connectionStatus}
+          mode={job?.mode}
         />
       </div>
     );
@@ -940,19 +1008,19 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
 
     return (
       <div ref={generationResultsRef} className="question-generation">
-        <GenerationJobStatus job={generationTask.job} busy={generationTask.isBusy} message={generationTask.recoveryMessage} onRefresh={generationTask.refresh} onCloseUnregistered={generationTask.unregistered ? generationTask.closeUnregistered : undefined} />
+        {jobStatus}
         <div className="generation-results">
           <div className="results-header">
             <div>
               <h3>Questions Generated</h3>
-              <p>{questions.length} questions have been generated and are ready for review</p>
+              <p>{questions.length} saved question{questions.length === 1 ? ' is' : 's are'} ready to preview.</p>
             </div>
             <div className="generation-results-actions">
               <button onClick={handleGoBackToPlan} className="btn btn-secondary">
                 Back to AI Plan Configuration
               </button>
-              {onQuestionsGenerated && <button onClick={onQuestionsGenerated} className="btn btn-primary">
-                Continue to Review
+              {onPreview && <button onClick={onPreview} className="btn btn-primary">
+                Preview &amp; Export
               </button>}
             </div>
           </div>
@@ -993,7 +1061,7 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
 
           <div className="results-info">
             <p>
-              Continue to Step 4, <strong>Review</strong>, to check and edit your generated questions.
+              Open <strong>Review</strong> any time to check and edit your saved questions.
             </p>
           </div>
         </div>
@@ -1004,7 +1072,7 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
   // Show generation form
   return (
     <div className="question-generation">
-        <GenerationJobStatus job={generationTask.job} busy={generationTask.isBusy} message={generationTask.recoveryMessage} onRefresh={generationTask.refresh} onCloseUnregistered={generationTask.unregistered ? generationTask.closeUnregistered : undefined} />
+      {jobStatus}
       <div className="generation-header generation-setup-start" ref={configurationStartRef} tabIndex={-1}>
         <h2>Generate Questions</h2>
         <p className="generation-subtitle">
@@ -1047,11 +1115,11 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
               targetFormat={targetFormat}
               onDeliveryTargetChange={handleDeliveryTargetChange}
               onTargetFormatChange={handleTargetFormatChange}
-              disabled={generationTask.isBusy || streamingState.isStreaming || isGeneratingPlan || isChangingFormat || isSaving || isPreparingGeneration}
+              disabled={planControlsDisabled}
             />
           </FeatureCoachmark>
 
-          <ModeToggle mode={planMode} onChange={handleModeChange} disabled={isGeneratingPlan || isChangingFormat || isSaving || isPreparingGeneration} />
+          <ModeToggle mode={planMode} onChange={handleModeChange} disabled={planControlsDisabled} />
           {planMode === 'manual' && <p className="generation-layout-note">Manual Mode keeps you in control of every row. Use AI Auto Mode to generate a plan from the selected teaching purpose.</p>}
 
           {courseId && <details className="generation-advanced-options">
@@ -1069,7 +1137,7 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
                 }}
                 onGeneratePlan={handleGenerateAIPlan}
                 isGenerating={isGeneratingPlan}
-                disabled={isChangingFormat || isSaving || isPreparingGeneration}
+                disabled={planControlsDisabled && !isGeneratingPlan}
                 learningObjectives={learningObjectives}
               />
 
@@ -1086,7 +1154,7 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
             </>
           )}
 
-          {(planMode === 'manual' || planItems.length > 0) && !isGeneratingPlan && (
+          {(planMode === 'manual' || planItems.length > 0 || planCleared) && !isGeneratingPlan && (
             <>
               {blueprintSummary && (
                 <div className="blueprint-summary-card">
@@ -1145,6 +1213,10 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
                 onSkip={blueprintTutorial.skipAll}
               >
                 <PlanEditor
+                  quizId={quizId}
+                  onTemplatePinningChange={templatePinningChanged}
+                  assignedMaterials={assignedMaterials}
+                  onMaterialImagePendingChange={materialImagePendingChanged}
                   planItems={planItems}
                   learningObjectives={learningObjectives}
                   onPlanItemsChange={handlePlanItemsChange}
@@ -1155,12 +1227,12 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
             </>
           )}
 
-          {planItems.length > 0 && !isGeneratingPlan && (
+          {(planItems.length > 0 || planCleared) && !isGeneratingPlan && (
             <div ref={generatedPlanEndRef} className="generation-actions">
               <div className="actions-left">
                 <button
                   onClick={handleSavePlan}
-                  disabled={isSaving || isChangingFormat || isPreparingGeneration || !hasUnsavedChanges}
+                  disabled={planControlsDisabled || !hasUnsavedChanges}
                   className="btn btn-secondary"
                 >
                   <Save size={18} />
@@ -1168,10 +1240,27 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
                 </button>
               </div>
 
-              <div className="actions-right">
+              {planItems.length > 0 && <div className="generation-review-option">
+                <label>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    checked={!skipAiReview}
+                    disabled={planControlsDisabled}
+                    onChange={event => setSkipAiReview(!event.target.checked)}
+                    aria-describedby={aiReviewHintId}
+                  />
+                  AI review
+                </label>
+                <small id={aiReviewHintId}>{planRequiresAiReview
+                  ? 'Turning this off skips optional review. Audio, material-image questions and saved media templates still receive their required checks.'
+                  : 'Turn off for this batch to test generation. Check the saved questions in Review before sharing.'}</small>
+              </div>}
+
+              {planItems.length > 0 && <div className="actions-right">
                 <button
                   onClick={handleGenerateQuestions}
-                  disabled={generationTask.isBusy || streamingState.isStreaming || isChangingFormat || isSaving || totalPlannedQuestions === 0 || isPreparingGeneration}
+                  disabled={planControlsDisabled || totalPlannedQuestions === 0}
                   className="btn btn-primary"
                 >
                   <Wand2 size={18} />
@@ -1179,7 +1268,7 @@ const QuestionGeneration = ({ learningObjectives, assignedMaterials, quizId, cou
                     ? 'Preparing Generation...'
                     : `Generate ${totalPlannedQuestions} Question${totalPlannedQuestions === 1 ? '' : 's'}`}
                 </button>
-              </div>
+              </div>}
             </div>
           )}
 

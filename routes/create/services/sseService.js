@@ -125,9 +125,13 @@ class SSEService extends EventEmitter {
       }
       
       return true;
-    } catch (error) {
-      console.error(`[SSE] Failed to send to client ${sessionId}:`, error);
-      console.error(`[SSE] Problematic data:`, data);
+    } catch {
+      // Stream payloads and exception messages may contain course text or a
+      // complete narration. A disconnected response needs only a delivery
+      // diagnosis; never copy its payload into server logs.
+      console.error(`[SSE] Failed to send to client ${sessionId}:`, {
+        eventType: /^[a-z-]{1,40}$/u.test(eventType) ? eventType : 'unknown', reason: 'delivery-failed'
+      });
       this.removeClient(sessionId);
       return false;
     }

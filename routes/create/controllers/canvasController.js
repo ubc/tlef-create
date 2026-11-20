@@ -208,7 +208,7 @@ router.post('/export/:quizId', asyncHandler(async (req, res) => {
 
   if (isMixedActivity) {
     mixedActivitySnapshot = createMixedActivitySnapshot(quiz);
-    await validateMixedActivitySnapshot(mixedActivitySnapshot);
+    await validateMixedActivitySnapshot(mixedActivitySnapshot, { mediaOwner: req.user.id, mediaQuizId: quiz._id });
   } else {
     // Standard H5P Canvas exports retain the existing immutable Lumi package.
     const exportId = crypto.randomBytes(8).toString('hex');

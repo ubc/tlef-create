@@ -95,6 +95,37 @@ const materialSchema = new mongoose.Schema({
     embeddingDimensions: { type: Number },
     embeddingCollection: { type: String }
   },
+
+  // Private raster files live outside public uploads. These descriptors expose
+  // source identity and evidence context, never a filesystem path.
+  imageExtraction: {
+    version: { type: String },
+    status: { type: String, enum: ['not-applicable', 'ready', 'partial', 'failed'] },
+    sourceSha256: { type: String },
+    imageCount: { type: Number },
+    skippedCount: { type: Number },
+    totalBytes: { type: Number },
+    pageCount: { type: Number },
+    warnings: [{ type: String }],
+    errorCode: { type: String },
+    processedAt: { type: Date }
+  },
+  images: [{
+    _id: false,
+    imageId: { type: String, required: true },
+    sourceKind: { type: String, enum: ['pdf-page-render', 'docx-embedded'], required: true },
+    pageNumber: { type: Number },
+    docxImageIndex: { type: Number },
+    sourcePart: { type: String },
+    relationshipId: { type: String },
+    context: { type: String, maxlength: 2400 },
+    caption: { type: String, maxlength: 2400 },
+    mimeType: { type: String, enum: ['image/png'], required: true },
+    width: { type: Number, required: true },
+    height: { type: Number, required: true },
+    byteSize: { type: Number, required: true },
+    sha256: { type: String, required: true }
+  }],
   
   // Qdrant Integration
   qdrantDocumentId: { 

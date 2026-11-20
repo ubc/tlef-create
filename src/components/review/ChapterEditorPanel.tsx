@@ -20,9 +20,11 @@ import { X, Plus, GripVertical, ChevronDown, ChevronUp, Trash2 } from 'lucide-re
 import { ExtendedQuestion } from './reviewTypes';
 import { getQuestionLearningObjectiveId } from '../../utils/questionLearningObjective';
 import { LearningObjectiveData } from '../generation/generationTypes';
+import { getUnsupportedQuestionTypesForTarget, isQuestionTypeAllowedForTarget } from '../../constants/questionTypeCapabilities';
 import '../../styles/components/ChapterEditorPanel.css';
 
-const STANDALONE_TYPES = new Set(['branching-scenario']);
+const STANDALONE_TYPES = new Set(['branching-scenario', 'find-the-words', 'advanced-blanks', 'flashcards',
+  'structure-strip', 'cornell-notes', 'information-wall', 'personality-quiz', 'advent-calendar', 'game-map', 'impressive-presentation', 'kewar-code', 'speak-the-words', 'speak-the-words-set', 'arithmetic-quiz']);
 
 const QUESTION_TYPE_LABELS: Record<string, string> = {
   'multiple-choice': 'Multiple Choice',
@@ -45,6 +47,40 @@ const QUESTION_TYPE_LABELS: Record<string, string> = {
   'arithmetic-quiz': 'Arithmetic Quiz',
   'branching-scenario': 'Branching Scenario',
   'documentation-tool': 'Documentation Tool',
+  'find-the-words': 'Find the Words',
+  'advanced-blanks': 'Advanced Fill in the Blanks',
+  'flashcards': 'Flashcards',
+  'structure-strip': 'Structure Strip',
+  'cornell-notes': 'Cornell Notes',
+  'information-wall': 'Information Wall',
+  'personality-quiz': 'Personality Quiz',
+  'advent-calendar': 'Advent Calendar',
+  'game-map': 'Game Map',
+  'impressive-presentation': 'Impressive Presentation',
+  'kewar-code': 'KewAr Code',
+  'speak-the-words': 'Speak the Words',
+  'speak-the-words-set': 'Speak the Words Set',
+  'h5p-summary': 'H5P Summary',
+  'questionnaire': 'Questionnaire',
+  'timeline': 'Timeline',
+  'chart': 'Chart',
+  'course-presentation': 'Course Presentation',
+  'audio-recorder': 'Audio Recorder',
+  'drag-and-drop': 'Text Drag and Drop',
+  'memory-game': 'Memory Game',
+  'agamotto': 'Agamotto',
+  'image-hotspots': 'Image Hotspots',
+  'image-juxtaposition': 'Image Juxtaposition',
+  'image-pair': 'Image Pair',
+  'find-the-hotspot': 'Find the Hotspot',
+  'multimedia-choice': 'Multimedia Choice',
+  'audio-dictation': 'Dictation',
+  'image-sequencing': 'Image Sequencing',
+  'find-multiple-hotspots': 'Find Multiple Hotspots',
+  'virtual-tour': 'Virtual Tour (360)',
+  'interactive-video': 'Interactive Video',
+  'collage': 'Collage',
+  'image-slider': 'Image Slider',
 };
 
 export interface Chapter {
@@ -120,6 +156,7 @@ function ChapterCard({
   const chapterQuestions = chapter.questionIds
     .map(id => questions.find(q => q._id === id))
     .filter(Boolean) as ExtendedQuestion[];
+  const questionSetUnsupported = getUnsupportedQuestionTypesForTarget(chapterQuestions.map(question => question.type), 'question-set');
 
   return (
     <div className="chapter-card">
@@ -139,12 +176,14 @@ function ChapterCard({
           onChange={e => onUpdate({ ...chapter, containerType: e.target.value as 'column' | 'question-set' })}
         >
           <option value="column">Column</option>
-          <option value="question-set">Question Set</option>
+          <option value="question-set" disabled={questionSetUnsupported.length > 0}>Question Set</option>
         </select>
         <button className="btn btn-ghost chapter-delete-btn" onClick={onDelete} title="Delete chapter">
           <Trash2 size={14} />
         </button>
       </div>
+
+      {chapter.containerType === 'question-set' && questionSetUnsupported.length > 0 && <p role="alert" className="input-hint">Question Set does not support {questionSetUnsupported.map(type => type.label).join(', ')} in this chapter. Choose Column before saving.</p>}
 
       {chapter.containerType === 'question-set' && !collapsed && (
         <div className="chapter-qs-settings">
@@ -317,6 +356,12 @@ export default function ChapterEditorPanel({
   // ── Add unassigned question to a chapter ──────────────────────────────────
 
   const addToChapter = (qId: string, chapterId: string) => {
+    const chapter = chapters.find(item => item.id === chapterId);
+    const question = questions.find(item => item._id === qId);
+    if (chapter && question && !isQuestionTypeAllowedForTarget(question.type, chapter.containerType)) {
+      showNotification('error', 'Unsupported Question Type', `${QUESTION_TYPE_LABELS[question.type] || question.type} needs a Column chapter. Change the chapter format before adding it.`);
+      return;
+    }
     setChapters(prev => prev.map(ch => {
       if (ch.id !== chapterId) return ch;
       if (ch.questionIds.includes(qId)) return ch;
@@ -348,6 +393,12 @@ export default function ChapterEditorPanel({
   // ── Save ───────────────────────────────────────────────────────────────────
 
   const handleSave = async () => {
+    const unsupported = chapters.flatMap(chapter => getUnsupportedQuestionTypesForTarget(chapter.questionIds
+      .map(id => questions.find(question => question._id === id)?.type).filter(Boolean) as string[], chapter.containerType));
+    if (unsupported.length) {
+      showNotification('error', 'Unsupported Chapter Content', `Choose Column for chapters containing ${[...new Set(unsupported.map(type => type.label))].join(', ')} before saving.`);
+      return;
+    }
     // Auto-collect unassigned into a final chapter
     const currentAssigned = new Set(chapters.flatMap(ch => ch.questionIds));
     const stillUnassigned = embeddableQuestions.filter(q => !currentAssigned.has(q._id));
@@ -406,7 +457,7 @@ export default function ChapterEditorPanel({
         {/* Standalone warning */}
         {questions.some(q => STANDALONE_TYPES.has(q.type)) && (
           <div className="standalone-warning" style={{ margin: '0 0 12px' }}>
-            <strong>Note:</strong> Branching Scenario questions cannot be placed in chapters and will be exported separately.
+            <strong>Note:</strong> {[...new Set(questions.filter(question => STANDALONE_TYPES.has(question.type)).map(question => QUESTION_TYPE_LABELS[question.type] || question.type))].join(', ')} require Standalone H5P or Canvas Mixed Activity. They cannot be added to Column or Question Set chapters.
           </div>
         )}
 

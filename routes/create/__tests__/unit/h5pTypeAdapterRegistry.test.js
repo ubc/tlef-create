@@ -1,5 +1,27 @@
+import { COLLAGE_TYPE } from '../../services/collageActivityContracts.js';
+import { IMAGE_SLIDER_TYPE } from '../../services/imageSliderActivityContracts.js';
+import { IFRAME_TEXT_TYPE, IFRAME_TEXT_DEFINITION } from '../../services/iframeTextContracts.js';
+import { AR_SCAVENGER_TYPE } from '../../services/arScavengerActivityContracts.js';
+import { INTERACTIVE_VIDEO_TYPE } from '../../services/interactiveVideoActivityContracts.js';
+import { VIRTUAL_TOUR_TYPE } from '../../services/virtualTourActivityContracts.js';
+import { IMAGE_MULTIPLE_HOTSPOT_QUESTION_TYPE } from '../../services/imageMultipleHotspotQuestionActivityContracts.js';
+import { MEMORY_GAME_TYPE } from '../../services/memoryGameContracts.js';
+import { AGAMOTTO_TYPE } from '../../services/agamottoActivityContracts.js';
+import { IMAGE_HOTSPOTS_TYPE } from '../../services/imageHotspotsActivityContracts.js';
+import { IMAGE_JUXTAPOSITION_TYPE } from '../../services/imageJuxtapositionActivityContracts.js';
+import { IMAGE_PAIR_TYPE } from '../../services/imagePairActivityContracts.js';
+import { IMAGE_HOTSPOT_QUESTION_TYPE } from '../../services/imageHotspotQuestionActivityContracts.js';
+import { MULTIMEDIA_CHOICE_TYPE } from '../../services/multimediaChoiceActivityContracts.js';
+import { AUDIO_DICTATION_TYPE } from '../../services/audioDictationActivityContracts.js';
+import { IMAGE_SEQUENCING_TYPE } from '../../services/imageSequencingActivityContracts.js';
 import { describe, expect, test } from '@jest/globals';
+import { AUDIO_RECORDER_TYPE, AUDIO_RECORDER_DEFINITION } from '../../services/audioRecorderContracts.js';
+import { TEXT_DRAG_DROP_TYPE, TEXT_DRAG_DROP_DEFINITION } from '../../services/textDragDropContracts.js';
 import LIBRARY_REGISTRY, { getNeededLibraries } from '../../config/h5pLibraryRegistry.js';
+import { TEXT_LESSON_TYPES, TEXT_LESSON_DEFINITIONS } from '../../services/textLessonContracts.js';
+import { SPEECH_ACTIVITY_TYPES, SPEECH_ACTIVITY_DEFINITIONS } from '../../services/speechActivityContracts.js';
+import { PRACTICE_PRESENTATION_TYPES, PRACTICE_PRESENTATION_DEFINITIONS } from '../../services/practicePresentationContracts.js';
+import { DATA_ACTIVITY_TYPES, DATA_ACTIVITY_DEFINITIONS } from '../../services/dataActivityContracts.js';
 import {
   getDirectStandaloneQuestionTypes,
   getH5PTypesForContainer,
@@ -27,10 +49,43 @@ const AI_TYPES = [
   'sort-paragraphs',
   'crossword',
   'branching-scenario',
-  'documentation-tool'
+  'documentation-tool',
+  'find-the-words',
+  'advanced-blanks',
+  'flashcards',
+  ...TEXT_LESSON_TYPES,
+  ...SPEECH_ACTIVITY_TYPES,
+  ...DATA_ACTIVITY_TYPES,
+  ...PRACTICE_PRESENTATION_TYPES,
+  AUDIO_RECORDER_TYPE,
+  TEXT_DRAG_DROP_TYPE,
+  MEMORY_GAME_TYPE,
+  AGAMOTTO_TYPE,
+  IMAGE_HOTSPOTS_TYPE,
+  IMAGE_JUXTAPOSITION_TYPE,
+  IMAGE_PAIR_TYPE,
+  IMAGE_HOTSPOT_QUESTION_TYPE,
+  MULTIMEDIA_CHOICE_TYPE,
+  AUDIO_DICTATION_TYPE,
+      IMAGE_SEQUENCING_TYPE,
+      IMAGE_MULTIPLE_HOTSPOT_QUESTION_TYPE,
+      VIRTUAL_TOUR_TYPE,
+      INTERACTIVE_VIDEO_TYPE,
+      COLLAGE_TYPE,
+      IMAGE_SLIDER_TYPE,
+      'audio',
+      IFRAME_TEXT_TYPE,
+      AR_SCAVENGER_TYPE
 ];
 
 const fixtures = {
+  [IFRAME_TEXT_TYPE]: { questionText: 'Read the source-grounded explanation.', content: IFRAME_TEXT_DEFINITION.sample },
+  [TEXT_DRAG_DROP_TYPE]: { questionText: 'Match the source associations.', content: TEXT_DRAG_DROP_DEFINITION.sample },
+  [AUDIO_RECORDER_TYPE]: { questionText: 'Record an explanation.', content: AUDIO_RECORDER_DEFINITION.sample },
+  ...Object.fromEntries(TEXT_LESSON_TYPES.map(type => [type, { questionText: 'Text activity.', content: TEXT_LESSON_DEFINITIONS[type].sample }])),
+  ...Object.fromEntries(SPEECH_ACTIVITY_TYPES.map(type => [type, { questionText: 'Which process stores light energy?', content: SPEECH_ACTIVITY_DEFINITIONS[type].sample }])),
+  ...Object.fromEntries(DATA_ACTIVITY_TYPES.map(type => [type, { questionText: 'Explore the course evidence.', content: DATA_ACTIVITY_DEFINITIONS[type].sample }])),
+  ...Object.fromEntries(PRACTICE_PRESENTATION_TYPES.map(type => [type, { questionText: 'Use the source-grounded activity.', content: PRACTICE_PRESENTATION_DEFINITIONS[type].sample }])),
   'multiple-choice': {
     questionText: 'Choose one.',
     content: { options: [{ text: 'Answer', isCorrect: true }] }
@@ -92,6 +147,9 @@ const fixtures = {
       }]
     }
   },
+  'find-the-words': { questionText: 'Find the words.', content: { wordList: ['force', 'motion'] } },
+  'advanced-blanks': { questionText: 'Fill the blank.', content: { textWithBlanks: 'Water freezes at ___ Celsius.', correctAnswers: ['0'], blankOptions: [['0', '100']] } },
+  flashcards: { questionText: 'Type the answers.', content: { cards: [{ question: 'Closest star to Earth?', answer: 'Sun' }] } },
   'documentation-tool': {
     questionText: 'Document your work.',
     content: { title: 'Project reflection', pages: [] }
@@ -114,6 +172,14 @@ describe('H5P type adapter registry', () => {
     const metadata = getH5PTypeAdapter(type);
     const adapter = H5P_QUESTION_ADAPTERS[type];
     const question = { type, ...fixtures[type] };
+    if (type === 'audio') {
+      expect(() => adapter.toH5P(question)).toThrow(expect.objectContaining({ code: 'AUDIO_NARRATION_NOT_MATERIALIZED' }));
+      return;
+    }
+    if (metadata.requiresNativeTemplate) {
+      expect(() => adapter.toH5P({ type, content: { nativeActivityVersionId: '507f1f77bcf86cd799439014' } })).toThrow(expect.objectContaining({ code: 'H5P_MEDIA_NOT_MATERIALIZED' }));
+      return;
+    }
     const result = adapter.toH5P(question, { learningObjectives: [] });
 
     expect(metadata.aiEnabled).toBe(true);
@@ -151,12 +217,40 @@ describe('H5P type adapter registry', () => {
       'true-false',
       'cloze',
       'mark-the-words',
-      'essay'
+      'essay',
+      TEXT_DRAG_DROP_TYPE,
+      MULTIMEDIA_CHOICE_TYPE
     ]);
     expect(getH5PTypesForContainer('standalone')).toEqual([
       'sort-paragraphs',
       'crossword',
-      'branching-scenario'
+      'branching-scenario',
+      'find-the-words',
+      'advanced-blanks',
+      'flashcards',
+      ...TEXT_LESSON_TYPES,
+      ...SPEECH_ACTIVITY_TYPES,
+      ...DATA_ACTIVITY_TYPES,
+      ...PRACTICE_PRESENTATION_TYPES,
+      AUDIO_RECORDER_TYPE,
+      TEXT_DRAG_DROP_TYPE,
+      MEMORY_GAME_TYPE,
+      AGAMOTTO_TYPE,
+      IMAGE_HOTSPOTS_TYPE,
+      IMAGE_JUXTAPOSITION_TYPE,
+      IMAGE_PAIR_TYPE,
+      IMAGE_HOTSPOT_QUESTION_TYPE,
+      MULTIMEDIA_CHOICE_TYPE,
+      AUDIO_DICTATION_TYPE,
+      IMAGE_SEQUENCING_TYPE,
+      IMAGE_MULTIPLE_HOTSPOT_QUESTION_TYPE,
+      VIRTUAL_TOUR_TYPE,
+      INTERACTIVE_VIDEO_TYPE,
+      COLLAGE_TYPE,
+      IMAGE_SLIDER_TYPE,
+      'audio',
+      IFRAME_TEXT_TYPE,
+      AR_SCAVENGER_TYPE
     ]);
   });
 
@@ -180,7 +274,7 @@ describe('H5P type adapter registry', () => {
     expect(result.params).not.toHaveProperty('media');
   });
 
-  test('preserves the existing direct standalone package behavior', () => {
+  test('retains the established direct standalone order and appends supported resources', () => {
     expect([...getDirectStandaloneQuestionTypes()]).toEqual([
       'mark-the-words',
       'essay',
@@ -188,7 +282,32 @@ describe('H5P type adapter registry', () => {
       'crossword',
       'branching-scenario',
       'documentation-tool',
-      'arithmetic-quiz'
+      'find-the-words',
+      'advanced-blanks',
+      'flashcards',
+      ...TEXT_LESSON_TYPES,
+      ...SPEECH_ACTIVITY_TYPES,
+      ...DATA_ACTIVITY_TYPES,
+      ...PRACTICE_PRESENTATION_TYPES,
+      AUDIO_RECORDER_TYPE,
+      TEXT_DRAG_DROP_TYPE,
+      MEMORY_GAME_TYPE,
+      AGAMOTTO_TYPE,
+      IMAGE_HOTSPOTS_TYPE,
+      IMAGE_JUXTAPOSITION_TYPE,
+      IMAGE_PAIR_TYPE,
+      IMAGE_HOTSPOT_QUESTION_TYPE,
+      MULTIMEDIA_CHOICE_TYPE,
+      AUDIO_DICTATION_TYPE,
+      IMAGE_SEQUENCING_TYPE,
+      IMAGE_MULTIPLE_HOTSPOT_QUESTION_TYPE,
+      VIRTUAL_TOUR_TYPE,
+      INTERACTIVE_VIDEO_TYPE,
+      COLLAGE_TYPE,
+      IMAGE_SLIDER_TYPE,
+      'audio',
+      IFRAME_TEXT_TYPE,
+      AR_SCAVENGER_TYPE
     ]);
   });
 

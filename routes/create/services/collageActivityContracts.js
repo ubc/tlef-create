@@ -1,0 +1,11 @@
+import { createOwnedImageDescriptionContract, ownedImageDescriptionReviewGuidance, OWNED_IMAGE_DESCRIPTION_REVIEW_SCOPE, ownedImageDescriptionRequestChangesProtectedFields } from './ownedImageDescriptionContracts.js';
+import { ownedImageDescriptionWrittenContext } from './ownedImageDescriptionWrittenContext.js';
+const contract=createOwnedImageDescriptionContract('collage',{writtenContext:ownedImageDescriptionWrittenContext});
+export const COLLAGE_TYPE='collage';
+export const COLLAGE_DEFINITION=contract.definition;
+export const COLLAGE_REVIEW_CONTEXT_VERSION='collage-teacher-description-review-v1';
+export const COLLAGE_NATIVE_REVIEW_GUIDANCE=ownedImageDescriptionReviewGuidance;
+export const COLLAGE_NATIVE_TASK_REVIEW_SCOPE=OWNED_IMAGE_DESCRIPTION_REVIEW_SCOPE;
+export const normalizeCollageContent=contract.content, normalizeCollageTask=contract.task, normalizeCollageExplanation=contract.explanation, normalizeCollageVersionId=contract.versionId, deriveCollageAnswer=contract.answer;
+export const createCollageStrategy=contract.createStrategy, collageGenerationContract=contract.generation;
+export const collageRequestChangesProtectedFields=ownedImageDescriptionRequestChangesProtectedFields;

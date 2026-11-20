@@ -1,3 +1,5 @@
+import { TIMELINE_EVIDENCE_ERROR } from './dataActivityContracts.js';
+
 export const QUESTION_FAILURE_STAGES = ['preparation', 'evidence', 'generation', 'review', 'saving'];
 
 const reviews = {
@@ -17,6 +19,7 @@ const reviews = {
   FEEDBACK_TEXT_LIMIT: 'The reviewed feedback exceeded the supported text length.'
 };
 const diagnoses = {
+  [TIMELINE_EVIDENCE_ERROR]: { stage: 'evidence', message: 'Timeline needs source material that explicitly dates events for this topic. Add a dated source or change the focus to a dated case.', recovery: 'Assign material with dates tied to the events, or choose a dated focus supported by your existing materials.', retryable: false },
   H5P_ASSISTANT_INVALID_TASK_PLAN: { stage: 'evidence', message: 'This planned question refers to missing or unapproved source evidence. Question generation did not start.', recovery: 'Review the question’s planned focus and selected sources, then save an updated teaching plan.', retryable: false },
   QUESTION_EVIDENCE_SCOPE: { stage: 'evidence', message: 'The retrieved evidence did not match the approved material scope. This item was stopped before using that evidence.', recovery: 'Check the selected material scope and refresh the teaching plan before continuing.', retryable: false },
   MATERIAL_INDEX_MISSING: { stage: 'evidence', message: 'A selected material has no searchable evidence in the current embedding index. Question generation and review did not start.', recovery: 'Choose Restore material search, then Resume task to continue with the approved plan.', retryable: true },

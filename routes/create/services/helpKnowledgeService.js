@@ -168,6 +168,7 @@ function buildCapabilitiesDocument(source) {
     ...questionTypes.map((entry, index) => `${index + 1}. ${entry.label} (${entry.value})${available.has(entry.value) ? '' : ' — temporarily unavailable; existing records are retained'}`),
     '',
     '## Delivery targets and formats',
+    'Question types supported by each delivery target and format are listed below. These types work only in their listed formats.',
     ...targets.map(entry => `${entry.name}: ${entry.values.join(', ')}`),
     '',
     '## Teaching purposes',

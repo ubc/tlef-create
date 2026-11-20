@@ -22,6 +22,7 @@ H5P.IFrameEmbed = function (options, contentId) {
     // it to '$wrapper'.
 
     var iFrameSource = '';
+    var isLocalText = false;
 
     if (options.source !== undefined) {
       if (options.source.trim().toLowerCase().substring(0, 4) === 'http') {
@@ -29,6 +30,14 @@ H5P.IFrameEmbed = function (options, contentId) {
       }
       else {
         iFrameSource = H5P.getContentPath(contentId) + '/' + options.source;
+        // Local text documents need native scrolling and an opaque reading background.
+        // Classify only canonical relative paths; retain all other source behavior.
+        isLocalText = options.source.length > 0 && options.source.length <= 500
+          && !/[^A-Za-z0-9_./-]/.test(options.source)
+          && /\.txt$/i.test(options.source)
+          && options.source.split('/').every(function (part) {
+            return part !== '' && part !== '.' && part !== '..';
+          });
       }
     }
 
@@ -40,7 +49,7 @@ H5P.IFrameEmbed = function (options, contentId) {
 
     $iframe = $('<iframe/>', {
       src: iFrameSource,
-      scrolling: 'no',
+      scrolling: isLocalText ? 'auto' : 'no',
       frameBorder: 0,
       'class': 'h5p-iframe-content h5p-iframe-wrapper',
       css: {
@@ -49,6 +58,10 @@ H5P.IFrameEmbed = function (options, contentId) {
         display: 'block'
       }
     });
+
+    if (isLocalText) {
+      $iframe.css('background-color', '#fff');
+    }
 
     $wrapper.html('');
     $wrapper.append($iframe);

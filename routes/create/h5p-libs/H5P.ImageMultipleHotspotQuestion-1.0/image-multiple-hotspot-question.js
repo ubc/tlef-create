@@ -43,6 +43,7 @@ H5P.ImageMultipleHotspotQuestion = (function ($, Question) {
      * @type {number}
      */
      this.score = 0;
+     this.showingSolutions = false;
 
     /**
      * Keeps track of max score.
@@ -247,6 +248,11 @@ H5P.ImageMultipleHotspotQuestion = (function ($, Question) {
    */
    ImageMultipleHotspotQuestion.prototype.createHotspotFeedback = function ($clickedElement, mouseEvent, hotspot) {
 
+    // Completed and solution-display clicks must not mutate earned state.
+    if (this.score == this.maxScore || this.showingSolutions) {
+      return;
+    }
+
     var feedbackText;
 
     if (this.hotspotFeedback.$element && this.hotspotFeedback.incorrect) {
@@ -256,11 +262,6 @@ H5P.ImageMultipleHotspotQuestion = (function ($, Question) {
     this.hotspotFeedback = {
       hotspotChosen: false
     };
-
-    // Do not create new hotspot if reached max score
-    if (this.score == this.maxScore) {
-      return;
-    }
 
     this.hotspotFeedback.$element = $('<div>', {
       'class': 'hotspot-feedback'
@@ -323,13 +324,16 @@ H5P.ImageMultipleHotspotQuestion = (function ($, Question) {
       feedbackText = '&nbsp;';
     }
 
+    if (this.params.behaviour.enableRetry !== false) {
+      this.showButton('retry-button');
+    }
     this.setFeedback(feedbackText, this.score, this.maxScore);
 
     // Finally add fade in animation to hotspot feedback
     this.hotspotFeedback.$element.addClass('fade-in');
 
     // Trigger xAPI completed event
-    this.triggerXAPIScored(this.getScore(), this.getMaxScore(), 'answered');
+    this.triggerXAPIScored(this.getScore(), this.getMaxScore(), 'answered', this.maxScore === this.getScore());
   };
 
   /**
@@ -349,7 +353,7 @@ H5P.ImageMultipleHotspotQuestion = (function ($, Question) {
    * @returns {boolean}
    */
    ImageMultipleHotspotQuestion.prototype.getAnswerGiven = function () {
-    return this.hotspotChosen;
+    return !!(this.hotspotFeedback.hotspotChosen || this.correctHotspotFeedback.length);
   };
 
   /**
@@ -375,16 +379,17 @@ H5P.ImageMultipleHotspotQuestion = (function ($, Question) {
    * Used in contracts
    */
    ImageMultipleHotspotQuestion.prototype.showSolutions = function () {
-    var self = this;
-    var foundSolution = false;
-
-    this.hotspotSettings.hotspot.forEach(function (hotspot, index) {
-      if (hotspot.userSettings.correct && !foundSolution) {
-        var $correctHotspot = self.$hotspots[index];
-        self.createHotspotFeedback($correctHotspot, {offsetX: ($correctHotspot.width() / 2), offsetY: ($correctHotspot.height() / 2)}, hotspot);
-        foundSolution = true;
-      }
+    if (this.showingSolutions) {
+      return;
+    }
+    this.showingSolutions = true;
+    this.$hotspots.forEach(function ($hotspot) {
+      $hotspot.addClass('h5p-multi-hotspot-solution');
     });
+    if (this.params.behaviour.enableRetry !== false) {
+      this.showButton('retry-button');
+    }
+    this.setFeedback(undefined, this.score, this.maxScore);
   };
 
   /**
@@ -392,22 +397,19 @@ H5P.ImageMultipleHotspotQuestion = (function ($, Question) {
    * Used in contracts.
    */
    ImageMultipleHotspotQuestion.prototype.resetTask = function () {
-    // Remove hotspot feedback
-    if (this.hotspotFeedback.$element) {
-      this.hotspotFeedback.$element.remove();
-    }
-
-    // Remove any correct hotspots from array
+    // Remove every own marker and clear transient learner selection.
+    this.$imageWrapper.find('.hotspot-feedback').remove();
+    this.$imageWrapper.find('.h5p-multi-hotspot-solution').removeClass('h5p-multi-hotspot-solution');
+    this.hotspotSettings.hotspot.forEach(function (hotspot) {
+      delete hotspot.userSettings.selected;
+    });
     this.correctHotspotFeedback = [];
-
+    this.hotspotFeedback = { hotspotChosen: false };
+    this.showingSolutions = false;
     this.score = 0;
-    this.hotspotFeedback.hotspotChosen = false;
 
-    // Hide retry button
     this.hideButton('retry-button');
-
-    // Clear feedback
-    this.setFeedback();
+    this.setFeedback(undefined, this.score, this.maxScore);
   };
 
   /**

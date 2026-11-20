@@ -233,7 +233,7 @@ H5P.SingleChoiceSet = (function ($, UI, Question, SingleChoice, ResultSlide, Sou
 
     // trigger answered event
     var duration = this.stopStopWatch(index);
-    var xapiEvent = self.createXApiAnsweredEvent(self.options.choices[index], self.userResponses[index], duration);
+    var xapiEvent = self.createXApiAnsweredEvent(self.options.choices[index], self.userAnswerIndex[index], duration);
 
     self.trigger(xapiEvent);
 
@@ -620,7 +620,12 @@ H5P.SingleChoiceSet = (function ($, UI, Question, SingleChoice, ResultSlide, Sou
     self.toggleNextButton(false);
 
     H5P.Transition.onTransitionEnd(self.$choices, function () {
-      $previousSlide.removeClass('h5p-sc-current-slide');
+      if (self.$slides[self.currentIndex] !== $previousSlide) {
+        $previousSlide.removeClass('h5p-sc-current-slide');
+      }
+      if (self.currentIndex !== index) {
+        return;
+      }
 
       // on slides with answers focus on first alternative
       // if content is root and not on result slide - always move focus
@@ -822,8 +827,9 @@ H5P.SingleChoiceSet = (function ($, UI, Question, SingleChoice, ResultSlide, Sou
 
     this.move(0, moveFocus);
 
-    // Reset userResponses as well
+    // Reset display responses and their canonical xAPI indices.
     this.userResponses = [];
+    this.userAnswerIndex = [];
 
     if (this.nav) {
       this.nav.setCanShowLast(false);

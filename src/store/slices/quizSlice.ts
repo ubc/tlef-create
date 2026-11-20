@@ -128,14 +128,6 @@ const quizSlice = createSlice({
         state.currentQuiz = mergeQuizResponse(state.currentQuiz, action.payload);
       }
     },
-    // Mirrors the server, which clears reviewCompleted when questions are added, removed, or edited
-    clearReviewCompletedLocally: (state, action: PayloadAction<string>) => {
-      for (const quiz of [state.currentQuiz, ...state.quizzes]) {
-        if (quiz && quiz._id === action.payload && quiz.progress) {
-          quiz.progress.reviewCompleted = false;
-        }
-      }
-    },
     removeQuizLocally: (state, action: PayloadAction<string>) => {
       state.quizzes = state.quizzes.filter(quiz => quiz._id !== action.payload);
       if (state.currentQuiz && state.currentQuiz._id === action.payload) {
@@ -263,7 +255,6 @@ export const {
   clearError,
   addQuizLocally,
   updateQuizLocally,
-  clearReviewCompletedLocally,
   removeQuizLocally,
 } = quizSlice.actions;
 

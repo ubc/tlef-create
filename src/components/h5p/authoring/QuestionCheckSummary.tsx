@@ -9,9 +9,12 @@ export default function QuestionCheckSummary({ summary }: { summary?: QuestionRe
   if (!summary) return null;
   const checks = Object.entries(summary.checks).filter(([, passed]) => typeof passed === 'boolean');
   return <details className="authoring-question-checks">
-    <summary>AI text check completed</summary>
+    <summary>{summary.mediaInspection === 'vision-performed' ? 'AI image and question check completed' : 'AI text check completed'}</summary>
     <ul>{checks.map(([key, passed]) => <li key={key}>{checkLabels[key as keyof typeof checkLabels]}: {passed ? 'passed' : 'needs review'}</li>)}</ul>
     {!!summary.arithmeticChecks && <p>{summary.arithmeticChecks} declared arithmetic calculation{summary.arithmeticChecks === 1 ? '' : 's'} verified.</p>}
-    <p>Review the task and answer yourself. This text check can miss errors and does not inspect images, audio or video.</p>
+    {summary.mediaInspection === 'vision-performed'
+      ? <><p>The draft and independent review used the same saved image. Review the image, question and answer yourself; visual models can make mistakes.</p>
+          {summary.visualChecks && <ul><li>Image readable: {summary.visualChecks.imageIsReadable ? 'passed' : 'needs review'}</li><li>Image needed to answer: {summary.visualChecks.questionRequiresImage ? 'passed' : 'needs review'}</li><li>Unambiguous answer: {summary.visualChecks.answerIsUnambiguous ? 'passed' : 'needs review'}</li></ul>}</>
+      : <p>Review the task and answer yourself. This text check can miss errors and does not inspect images, audio or video.</p>}
   </details>;
 }

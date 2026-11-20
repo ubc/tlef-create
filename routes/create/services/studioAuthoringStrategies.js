@@ -1,5 +1,31 @@
+import { collageAuthoringStrategy } from './studioCollageStrategy.js';
+import { imageSliderAuthoringStrategy } from './studioImageSliderStrategy.js';
+import { interactiveVideoAuthoringStrategy } from './studioInteractiveVideoStrategy.js';
+import { virtualTourAuthoringStrategy } from './studioVirtualTourStrategy.js';
+import { imageMultipleHotspotQuestionAuthoringStrategy } from './studioImageMultipleHotspotQuestionStrategy.js';
+import { imageSequencingAuthoringStrategy } from './studioImageSequencingStrategy.js';
 import { buildStudioJSONContract } from './h5pStudioSemantics.js';
 import { documentationAuthoringGuidance, documentationOutputSchema } from './studioDocumentationContract.js';
+import { findTheWordsAuthoringStrategy, advancedBlanksAuthoringStrategy, flashcardsAuthoringStrategy } from './studioTextQuestionStrategies.js';
+import { TEXT_LESSON_DEFINITIONS } from './textLessonContracts.js';
+import { createStudioTextLessonStrategy } from './studioTextLessonStrategies.js';
+import { SPEECH_ACTIVITY_DEFINITIONS } from './speechActivityContracts.js';
+import { createStudioSpeechActivityStrategy } from './studioSpeechActivityStrategies.js';
+import { DATA_ACTIVITY_DEFINITIONS } from './dataActivityContracts.js';
+import { createStudioDataActivityStrategy } from './studioDataActivityStrategies.js';
+import { PRACTICE_PRESENTATION_DEFINITIONS } from './practicePresentationContracts.js';
+import { createStudioPracticePresentationStrategy } from './studioPracticePresentationStrategies.js';
+import { audioRecorderAuthoringStrategy } from './studioAudioRecorderStrategy.js';
+import { textDragDropAuthoringStrategy } from './studioTextDragDropStrategy.js';
+import { memoryGameAuthoringStrategy } from './studioMemoryGameStrategy.js';
+import { agamottoAuthoringStrategy } from './studioAgamottoStrategy.js';
+import { imageHotspotsAuthoringStrategy } from './studioImageHotspotsStrategy.js';
+import { imageJuxtapositionAuthoringStrategy } from './studioImageJuxtapositionStrategy.js';
+import { imagePairAuthoringStrategy } from './studioImagePairStrategy.js';
+import { imageHotspotQuestionAuthoringStrategy } from './studioImageHotspotQuestionStrategy.js';
+import { multimediaChoiceAuthoringStrategy } from './studioMultimediaChoiceStrategy.js';
+import { audioDictationAuthoringStrategy } from './studioAudioDictationStrategy.js';
+import { arScavengerAuthoringStrategy } from './studioArScavengerStrategy.js';
 
 const error = (message, code = 'H5P_AI_INPUT', status = 400) => {
   throw Object.assign(new Error(message), { code, status });
@@ -28,7 +54,8 @@ export const semanticsAuthoringStrategy = Object.freeze({
       error('This H5P type cannot export all learner answers to a Word document. Use Documentation Tool for written responses, or remove the Word-export step from this activity.');
     }
   },
-  postValidate({ parameters }) { return parameters; }
+  postValidate({ parameters }) { return parameters; },
+  prepareParameters({ parameters }) { return parameters; }
 });
 
 export const documentationAuthoringStrategy = Object.freeze({
@@ -70,10 +97,11 @@ export class StudioAuthoringStrategyRegistry {
 
   #compose(strategy, fallback = null) {
     const result = { id: strategy.id, guidance: strategy.guidance ?? fallback?.guidance };
-    for (const hook of ['buildContract', 'validateRequest', 'postValidate']) {
+    for (const hook of ['buildContract', 'validateRequest', 'postValidate', 'prepareParameters']) {
       // Read prototype methods explicitly and bind their original receiver.
       // Spreading a class instance drops methods and breaks private state.
-      result[hook] = strategy[hook] ? strategy[hook].bind(strategy) : fallback[hook].bind(fallback);
+      result[hook] = strategy[hook] ? strategy[hook].bind(strategy) : fallback?.[hook] ? fallback[hook].bind(fallback)
+        : hook === 'prepareParameters' ? ({ parameters }) => parameters : undefined;
     }
     return Object.freeze(result);
   }
@@ -83,7 +111,7 @@ export class StudioAuthoringStrategyRegistry {
       throw new TypeError('Register a machine name and an identified authoring strategy.');
     }
     if (!replace && this.#strategies.has(name)) throw new TypeError(`An authoring strategy is already registered for ${name}.`);
-    for (const hook of ['buildContract', 'validateRequest', 'postValidate']) {
+    for (const hook of ['buildContract', 'validateRequest', 'postValidate', 'prepareParameters']) {
       if (strategy[hook] != null && typeof strategy[hook] !== 'function') throw new TypeError(`Authoring strategy ${hook} must be a function.`);
     }
     this.#strategies.set(name, this.#compose(strategy, this.#fallback));
@@ -94,7 +122,33 @@ export class StudioAuthoringStrategyRegistry {
 }
 
 export function createStudioAuthoringStrategyRegistry() {
-  return new StudioAuthoringStrategyRegistry().register('H5P.DocumentationTool', documentationAuthoringStrategy);
+  const registry = new StudioAuthoringStrategyRegistry()
+    .register('H5P.DocumentationTool', documentationAuthoringStrategy)
+    .register('H5P.FindTheWords', findTheWordsAuthoringStrategy)
+    .register('H5P.AdvancedBlanks', advancedBlanksAuthoringStrategy)
+    .register('H5P.Flashcards', flashcardsAuthoringStrategy);
+  registry.register('H5P.AudioRecorder', audioRecorderAuthoringStrategy);
+  registry.register('H5P.DragQuestion', textDragDropAuthoringStrategy);
+  registry.register('H5P.MemoryGame', memoryGameAuthoringStrategy);
+  registry.register('H5P.Agamotto', agamottoAuthoringStrategy);
+  registry.register('H5P.ImageHotspots', imageHotspotsAuthoringStrategy);
+  registry.register('H5P.ImageJuxtaposition', imageJuxtapositionAuthoringStrategy);
+  registry.register('H5P.ImagePair', imagePairAuthoringStrategy);
+  registry.register('H5P.ImageHotspotQuestion', imageHotspotQuestionAuthoringStrategy);
+  registry.register('H5P.MultiMediaChoice', multimediaChoiceAuthoringStrategy);
+  registry.register('H5P.Dictation', audioDictationAuthoringStrategy);
+  registry.register('H5P.ARScavenger', arScavengerAuthoringStrategy);
+  registry.register('H5P.ImageSequencing', imageSequencingAuthoringStrategy);
+  registry.register('H5P.ImageMultipleHotspotQuestion', imageMultipleHotspotQuestionAuthoringStrategy);
+  registry.register('H5P.ThreeImage', virtualTourAuthoringStrategy);
+  registry.register('H5P.InteractiveVideo', interactiveVideoAuthoringStrategy);
+  registry.register('H5P.Collage', collageAuthoringStrategy);
+  registry.register('H5P.ImageSlider', imageSliderAuthoringStrategy);
+  for (const [type, definition] of Object.entries(TEXT_LESSON_DEFINITIONS)) registry.register(definition.library.split(' ')[0], createStudioTextLessonStrategy(type));
+  for (const [type, definition] of Object.entries(SPEECH_ACTIVITY_DEFINITIONS)) registry.register(definition.library.split(' ')[0], createStudioSpeechActivityStrategy(type));
+  for (const [type, definition] of Object.entries(DATA_ACTIVITY_DEFINITIONS)) registry.register(definition.library.split(' ')[0], createStudioDataActivityStrategy(type));
+  for (const [type, definition] of Object.entries(PRACTICE_PRESENTATION_DEFINITIONS)) registry.register(definition.library.split(' ')[0], createStudioPracticePresentationStrategy(type));
+  return registry;
 }
 
 export const studioAuthoringStrategies = createStudioAuthoringStrategyRegistry();

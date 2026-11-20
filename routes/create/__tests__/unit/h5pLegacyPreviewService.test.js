@@ -50,6 +50,8 @@ describe('historical shared H5P preview', () => {
     expect(html).not.toContain('<iframe');
     expect(html.match(/H5P.newRunnable\(/g)).toHaveLength(2);
     expect(html).toContain('window.jQuery = window.$ = H5P.jQuery');
+    expect(html).toContain('<div class="questions-container h5p-container">');
+    expect(html.match(/class="[^"]*\bh5p-container\b[^"]*"/g)).toHaveLength(1);
     expect(html).not.toContain('</script><script>alert(1)</script>');
     expect(html).toContain('tlef:h5p-preview-height');
   });

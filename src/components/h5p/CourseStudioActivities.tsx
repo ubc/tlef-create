@@ -11,6 +11,7 @@ export default function CourseStudioActivities({ courseId, learningObjects }: {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [retry, setRetry] = useState(0);
+  const [showAll, setShowAll] = useState(false);
   useEffect(() => {
     let active = true;
     setContents([]); setLoading(true); setError(false);
@@ -19,32 +20,54 @@ export default function CourseStudioActivities({ courseId, learningObjects }: {
     }).catch(() => { if (active) setError(true); }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [courseId, retry]);
+  if (!loading && !error && contents.length === 0) {
+    return (
+      <details className="course-workspace-studio">
+        <summary>Linked Studio activities · 0</summary>
+        <p>In a Quiz, open <strong>Preview &amp; Export</strong> and choose <strong>Advanced H5P Editor</strong> to create a linked Studio activity.</p>
+      </details>
+    );
+  }
+
+  const recentActivities = [...contents].sort((first, second) =>
+    Date.parse(second.lastEditedAt || second.updatedAt) - Date.parse(first.lastEditedAt || first.updatedAt)
+  );
+  const visibleActivities = showAll ? recentActivities : recentActivities.slice(0, 3);
+
   return (
-    <section className="course-workspace-section" aria-labelledby="course-studio-title">
-      <div className="course-workspace-section-heading">
-        <div>
-          <span className="eyebrow">Advanced authoring</span>
-          <h3 id="course-studio-title">H5P Studio activities{!loading && !error ? ` (${contents.length})` : ''}</h3>
-          <p>Continue editing activities linked to this course. Studio saves its own version; course questions, coverage and course exports still use the guided workflow.</p>
-        </div>
-      </div>
+    <section className="course-workspace-studio" aria-labelledby="course-studio-title" tabIndex={0}>
+      <h3 id="course-studio-title">Linked Studio activities{!loading && !error && ` · ${contents.length}`}</h3>
       {loading && <p role="status">Loading course activities…</p>}
       {error && <p role="alert">Course activities could not be loaded. <button className="btn btn-secondary" onClick={() => setRetry(value => value + 1)}>Try again</button></p>}
-      {!loading && !error && contents.length === 0 && <p>Open a learning object's Preview &amp; Export tab and choose Advanced H5P Editor to create a linked Studio activity.</p>}
-      {contents.length > 0 && <div className="quiz-grid">
-        {contents.map(content => {
-          const source = learningObjects.find(object => object.id === content.quizId);
-          return <article className="card" key={content.contentId} style={{ padding: 20 }}>
-            <h4>{content.title}</h4>
-            <p>{content.mainLibrary || 'H5P activity'} · {content.status === 'ready' ? 'Saved' : 'Draft'}</p>
-            <p>Separate Studio version · Edited {new Date(content.lastEditedAt || content.updatedAt).toLocaleDateString()}</p>
-            <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-              <Link className="btn btn-primary" to={`/h5p-studio?contentId=${encodeURIComponent(content.contentId)}`}>Continue in Studio</Link>
-              {source && <Link className="btn btn-secondary" to={`/course/${encodeURIComponent(courseId)}/quiz/${encodeURIComponent(source.id)}?tab=review`}>Course source: {source.name}</Link>}
-            </div>
-          </article>;
-        })}
-      </div>}
+      {visibleActivities.length > 0 && (
+        <ul className="course-studio-list" id="course-studio-list">
+          {visibleActivities.map(content => {
+            const source = learningObjects.find(object => object.id === content.quizId);
+            return (
+              <li className="course-studio-row" key={content.contentId}>
+                <div className="course-studio-row-name">
+                  <Link className="course-studio-activity-link" to={`/h5p-studio?contentId=${encodeURIComponent(content.contentId)}`}>
+                    {content.title}
+                  </Link>
+                  {source && (
+                    <Link className="course-studio-source-link" to={`/course/${encodeURIComponent(courseId)}/quiz/${encodeURIComponent(source.id)}?tab=review`}>
+                      {source.name}
+                    </Link>
+                  )}
+                </div>
+                <span className={`status-badge ${content.status === 'ready' ? 'status-complete' : 'status-empty'}`}>
+                  {content.status === 'ready' ? 'Saved' : 'Draft'}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {recentActivities.length > 3 && (
+        <button type="button" className="btn btn-ghost" aria-expanded={showAll} aria-controls="course-studio-list" onClick={() => setShowAll(value => !value)}>
+          {showAll ? 'Show fewer' : `Show all ${recentActivities.length} activities`}
+        </button>
+      )}
     </section>
   );
 }

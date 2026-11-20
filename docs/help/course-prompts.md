@@ -4,6 +4,8 @@ Course prompts let instructors customize reusable AI behavior for one course wit
 
 ## Prompt categories
 
+On **Generate**, open **Advanced: course prompts** for reusable course settings. In **AI Auto Mode**, use **Additional Instructions (Optional)** for the current Blueprint.
+
 Learning Objectives controls objective generation and is independent of teaching purpose. Quiz Blueprint and Question Generation can vary by Support Learning, Assess Understanding, or Gamify Learning. Coverage, question-history summary, and validation prompts have separate categories because they perform different tasks.
 
 Quiz Blueprint decides what should be generated: the fixed coverage budget, question-type allocation, objective and subpoint coverage, Bloom levels, difficulty, and rationale. Question Generation writes the actual stem, answer, distractors, feedback, or other type-specific content for one approved Blueprint allocation. They can share the same teaching-purpose strategy, but their locked task responsibilities are different.
@@ -17,6 +19,8 @@ The panel shows the real course-level layer used by the workflow. Current object
 ## Course prompts versus one-time instructions
 
 A course prompt defines repeatable behavior for future operations in that course. Instruction boxes in Learning Objectives, AI Blueprint, regeneration, and question generation apply only to the current request. Put stable terminology, audience assumptions, and course-wide constraints in a course prompt; put a one-off focus or exception in the local instruction box.
+
+On **Objectives**, the **Instructions (optional)** field under **Generate with AI** is for the current request.
 
 ## Validate before saving
 

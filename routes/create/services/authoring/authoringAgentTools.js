@@ -8,12 +8,13 @@ import { isMaterialReady } from '../../utils/generationReadiness.js';
 import { listAuthoringNativeActivities, listAuthoringQuestionTypes } from './authoringActivityCapabilities.js';
 import { authoringMaterialExcluded, authoringSourceVersion } from './authoringTaskContext.js';
 import { planCourseQuestionRevision } from './courseQuestionRevision.js';
+import { authoringMaterialImageInventory } from './authoringMaterialImageInventory.js';
 
 // These are application tools, not arbitrary database, file or network access.
 export const authoringAgentToolDefinitions = [
-  { name: 'list_activity_types', description: 'Inspect installed AI activity capabilities, compatible layouts and template requirements. Native types without course-question adapters use Advanced types.', arguments: { representation: 'course-question or native-h5p, default course-question', container: 'column, interactive-book, question-set, standalone or mixed-activity', offset: 'integer, default 0', limit: 'integer 1–20, default 20' } },
+  { name: 'list_activity_types', description: 'Inspect installed AI activity capabilities, compatible layouts and template requirements. Use an exact library filter for a named native activity instead of paging the full catalog.', arguments: { representation: 'course-question or native-h5p, default course-question', library: 'optional exact installed library, e.g. H5P.MultiChoice 1.16; native-h5p only', container: 'column, interactive-book, question-set, standalone or mixed-activity', offset: 'integer, default 0', limit: 'integer 1–20, default 20' } },
   { name: 'list_materials', description: 'List authorized course material labels and readiness. Reading a label does not read the source.', arguments: { offset: 'integer, default 0', limit: 'integer 1–20, default 20' } },
-  { name: 'read_material', description: 'Read one page of extracted text from an authorized material. Follow nextOffset for later text.', arguments: { materialId: 'material ID', offset: 'character offset, default 0', length: 'integer 1–6000, default 6000' } },
+  { name: 'read_material', description: 'Read one page of authorized extracted text and bounded extracted-image availability metadata. Image metadata is not pixel inspection or proof of a visual answer. Follow nextOffset for later text.', arguments: { materialId: 'material ID', offset: 'character offset, default 0', length: 'integer 1–6000, default 6000' } },
   { name: 'search_materials', description: 'Search a page of authorized extracted sources lexically. Follow nextOffset to search more sources; this is not semantic retrieval or proof of complete coverage.', arguments: { query: 'search text, 1–300 characters', offset: 'material offset, default 0' } },
   { name: 'read_objectives', description: 'Read authorized saved learning objectives, without changing them.', arguments: { offset: 'integer, default 0', limit: 'integer 1–20, default 20' } },
   { name: 'select_materials', description: 'Propose up to 20 ready authorized materials for the next plan. This does not mutate the course or activity.', arguments: { materialIds: 'array of distinct material IDs' } },
@@ -21,6 +22,45 @@ export const authoringAgentToolDefinitions = [
   { name: 'check_requirements', description: 'Read saved instructor requirements, explicit latest question count, and unresolved questions before planning. Does not generate content.', arguments: {} },
   { name: 'check_question_revision', description: 'Check a proposed course-question batch revision against the current saved version, question count and objective coverage without generating questions or changing content.', arguments: { scope: 'all to revise all questions; omit for quantity-only changes or explicit questionIndices', questionIndices: 'distinct one-based indices; [] or omitted with targetQuestionCount for quantity-only change', removeQuestionIndices: 'optional distinct one-based removal indices', targetQuestionCount: 'optional integer 1–20', questionType: 'optional supported course question type', difficulty: 'optional easy, moderate or hard', selectionMode: 'optional single or multiple for multiple-choice', objectiveChanges: 'optional {authorizationQuote:exact latest instructor quote,merges:[{objectiveIds:[existing IDs],text:merged goal}],excludeObjectiveIds:[existing IDs]}; count-only requests authorize no merge or exclusion' } }
 ];
+
+// Native function-tool schemas built from the same definitions. Argument
+// types are inferred from their documented meaning; the tool implementations
+// still validate every value. `finish` carries the final decision.
+const argumentType = name => /Ids$|Indices$/.test(name) ? { type: 'array', items: { type: /Indices$/.test(name) ? 'integer' : 'string' } }
+  : /^(offset|limit|length|targetQuestionCount)$/.test(name) ? { type: 'integer' }
+    : name === 'objectiveChanges' ? { type: 'object' } : { type: 'string' };
+const requirementsProperty = { requirements: { type: 'object', description: 'Optional exact quotes from the latest instructor request for audience, purpose, difficulty or questionCount.' } };
+export const FINAL_DECISION_ACTIONS = ['reply', 'build_plan', 'build_native_plan', 'revise_plan', 'revise_objectives', 'revise_question', 'revise_questions', 'revise_activity'];
+export function authoringAgentFunctionTools() {
+  return [
+    ...authoringAgentToolDefinitions.map(tool => ({ name: tool.name, description: tool.description, parameters: { type: 'object',
+      properties: { ...Object.fromEntries(Object.entries(tool.arguments).map(([name, description]) => [name, { ...argumentType(name), description }])), ...requirementsProperty } } })),
+    { name: 'finish', description: 'Return the final decision for this request.', parameters: { type: 'object', required: ['action', 'reply'], properties: {
+      action: { type: 'string', enum: FINAL_DECISION_ACTIONS },
+      reply: { type: 'string', description: 'Concise instructor-facing reply in the instructor\'s language.' },
+      clarification: { type: 'array', description: 'Only for action reply: 1–3 questions with 2–4 options.', items: { type: 'object', properties: {
+        question: { type: 'string' }, options: { type: 'array', items: { type: 'string' } }, selectionMode: { type: 'string', enum: ['single', 'multiple'] }, allowCustomInput: { type: 'boolean' } } } },
+      library: { type: 'string', description: 'build_native_plan only: exact installed library.' },
+      questionIndex: { type: 'integer', description: 'revise_question only: one-based index.' },
+      scope: { type: 'string', enum: ['all'] }, questionIndices: { type: 'array', items: { type: 'integer' } },
+      removeQuestionIndices: { type: 'array', items: { type: 'integer' } }, targetQuestionCount: { type: 'integer' },
+      questionType: { type: 'string' }, difficulty: { type: 'string', enum: ['easy', 'moderate', 'hard'] },
+      selectionMode: { type: 'string', enum: ['single', 'multiple'] }, objectiveChanges: { type: 'object' },
+      materialIds: { type: 'array', items: { type: 'string' } }, objectiveIds: { type: 'array', items: { type: 'string' } },
+      ...requirementsProperty } } }
+  ];
+}
+
+// Translate one native function call into the decision object the agent loop
+// already validates, persists and replays.
+export function decisionFromFunctionCall(call) {
+  let args;
+  try { args = JSON.parse(call?.arguments || '{}'); } catch { return null; }
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return null;
+  if (call.name === 'finish') return args;
+  const { requirements, ...toolArguments } = args;
+  return { action: 'tool', tool: call.name, arguments: toolArguments, ...(requirements ? { requirements } : {}) };
+}
 
 const inputError = message => fail(message, 400, 'AUTHORING_AGENT_TOOL');
 const integer = (value, fallback, max, minimum = 0) => {
@@ -67,7 +107,10 @@ export function createAuthoringAgentTools({ session, userId, latestRequest = '',
       const representation = args.representation || 'course-question';
       const container = args.container || 'column';
       if (!['course-question', 'native-h5p'].includes(representation) || !['column', 'interactive-book', 'question-set', 'standalone', 'mixed-activity'].includes(container)) inputError('Choose a supported activity representation and layout.');
-      const types = representation === 'native-h5p' ? listAuthoringNativeActivities() : listAuthoringQuestionTypes({ container, includeUnavailable: true });
+      if (args.library != null && (representation !== 'native-h5p' || typeof args.library !== 'string'
+        || !/^H5P\.[A-Za-z0-9]+ \d+\.\d+$/u.test(args.library) || args.library.length > 100)) inputError('Use an exact installed library ID with a native-h5p capability query.');
+      const catalog = representation === 'native-h5p' ? listAuthoringNativeActivities() : listAuthoringQuestionTypes({ container, includeUnavailable: true });
+      const types = args.library == null ? catalog : catalog.filter(type => type.library === args.library);
       return { types: types.slice(offset, offset + limit), total: types.length,
         nextOffset: offset + limit < types.length ? offset + limit : null,
         summary: `Checked ${Math.min(limit, Math.max(0, types.length - offset))} installed activity capabilities and their AI authoring requirements.` };
@@ -86,15 +129,16 @@ export function createAuthoringAgentTools({ session, userId, latestRequest = '',
       const length = integer(args.length, 6000, 6000, 1);
       // Keep the owner, course and original scope constraints when adding an ID.
       const material = await Material.findOne({ $and: [materialFilter(), { _id: args.materialId }] })
-        .select('name type content processingStatus processingMetadata updatedAt checksum').lean();
+        .select('name type content processingStatus processingMetadata updatedAt checksum images imageExtraction').lean();
       if (!material) inputError('That material is not available in this conversation’s authorized context.');
       if (authoringMaterialExcluded(session, material, latestRequest)) inputError('That material is excluded by the current instructor request.');
       if (!isMaterialReady(material)) inputError('That material must finish processing before it can be read.');
       const source = String(material.content || '');
       if (offset > source.length) inputError('The requested text offset is beyond the end of this material.');
-      return { material: materialLabel(material), offset, text: source.slice(offset, offset + length),
+      const imageInventory = authoringMaterialImageInventory(material);
+      return { material: materialLabel(material), offset, text: source.slice(offset, offset + length), imageInventory,
         totalCharacters: source.length, nextOffset: offset + length < source.length ? offset + length : null,
-        summary: `Read “${materialLabel(material).name}” · characters ${offset}–${Math.min(source.length, offset + length)} of ${source.length}.` };
+        summary: `Read “${materialLabel(material).name}” · characters ${offset}–${Math.min(source.length, offset + length)} of ${source.length}; ${imageInventory.total} extracted images (${imageInventory.status}; pixels not inspected).` };
     },
     async search_materials(args) {
       if (typeof args.query !== 'string' || !args.query.trim() || args.query.length > 300) inputError('Provide a search query of 1–300 characters.');

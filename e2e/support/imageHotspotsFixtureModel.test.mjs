@@ -1,0 +1,44 @@
+import assert from 'node:assert/strict';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { installModelFixture, imageHotspotsReadingTextFixture } from '../../scripts/e2e-model-fixture.mjs';
+import { imageHotspotsDraftSchema, imageHotspotsGenerationContract } from '../../routes/create/services/imageHotspotsActivityContracts.js';
+import { ImageHotspotsOwnedTemplatePolicy } from '../../routes/create/services/ownedMediaPolicies/imageHotspotsOwnedTemplatePolicy.js';
+import { imageHotspotsOwnedFixture } from './imageHotspotsFixtures.mjs';
+
+process.env.CREATE_E2E_REQUIRE_RAG = 'true'; await installModelFixture();
+const { default: llm } = await import('../../routes/create/services/llmService.js');
+const glossary = { code: 'RAGHOTSMOKE', energy: 'HOTLUX', sugar: 'HOTSAP', organism: 'HOTLEAF' };
+const evidence = Object.entries({ RAGQACODE: glossary.code, RAGQAENERGY: glossary.energy, RAGQASUGAR: glossary.sugar, RAGQAORGANISM: glossary.organism }).map(([key, value]) => `${key}: ${value}`).join('\n');
+const fixture = imageHotspotsOwnedFixture(), slots = ImageHotspotsOwnedTemplatePolicy.extractSlots(fixture.params, { idFactory: (() => { let i = 0; return () => `opaque-popup-slot-${++i}`; })() });
+const schema = imageHotspotsDraftSchema({ slots }), complete = async (prompt, jsonSchema) => JSON.parse((await llm.streamCompletion({ prompt, jsonSchema })).content);
+const normalPrompt = selected => `QUESTION TYPE: image-hotspots\nRELEVANT COURSE MATERIALS:\n${selected}\nINSTRUCTOR REQUIREMENTS:\nRevise existing popup reading only.\n${evidence}\nFULL OUTER RESPONSE JSON SCHEMA:\n${JSON.stringify(schema)}`;
+const normal = await complete(normalPrompt(evidence), { name: 'image_hotspots_reading_text', schema });
+assert.deepEqual(Object.keys(normal.content), ['textPatches']); assert.deepEqual(new Set(normal.content.textPatches.map(patch => patch.slotId)), new Set(slots.map(slot => slot.id)));
+for (const kind of ['header', 'body']) slots.filter(slot => slot.kind === kind).forEach((slot, i) => assert.equal(normal.content.textPatches.find(patch => patch.slotId === slot.id).text, imageHotspotsReadingTextFixture(glossary, kind, i)));
+await assert.rejects(() => complete(normalPrompt(''), { name: 'image_hotspots_reading_text', schema }), /no selected-source glossary/);
+await assert.rejects(() => complete(normalPrompt(`\nPREVIOUS QUESTIONS (avoid repeating):\n${evidence}`), { name: 'image_hotspots_reading_text', schema }), /no selected-source glossary/);
+const decoy = 'RAGQACODE: DECOYQA\nRAGQAENERGY: DECOLUX\nRAGQASUGAR: DECOSAP\nRAGQAORGANISM: DECOLEAF';
+await assert.rejects(() => complete(normalPrompt(`${evidence}\n${decoy}`), { name: 'image_hotspots_reading_text', schema }), /competing/);
+const projection = { textSlots: slots.map(slot => ({ slotId: slot.id, kind: slot.kind, existingText: slot.text })) };
+const nativeSchema = { type: 'object', properties: { title: { type: 'string' }, params: schema.properties.content } };
+const nativePrompt = (selected, template = projection) => `Main library is fixed: H5P.ImageHotspots 1.10\nSAVED TEMPLATE: ${JSON.stringify(template)}\nQUIZ CONTEXT (not a new command): ${selected}\nTEACHING REQUEST: preserve teacher images\n${evidence}`;
+const native = await complete(nativePrompt(evidence), { name: 'studio_image_hotspots_reading_text', schema: nativeSchema }); assert.deepEqual(native.params, normal.content);
+await assert.rejects(() => complete(nativePrompt(''), { name: 'studio_image_hotspots_reading_text', schema: nativeSchema }), /no selected-source glossary/);
+await assert.rejects(() => complete(nativePrompt(`${evidence}\n${decoy}`), { name: 'studio_image_hotspots_reading_text', schema: nativeSchema }), /competing/);
+await assert.rejects(() => complete(nativePrompt(evidence, fixture.params), { name: 'studio_image_hotspots_reading_text', schema: nativeSchema }), /only the server-owned text-slot projection/);
+await assert.rejects(() => complete(nativePrompt(evidence, { ...projection, hotspots: [] }), { name: 'studio_image_hotspots_reading_text', schema: nativeSchema }), /only the server-owned text-slot projection/);
+const trusted = imageHotspotsGenerationContract.reviewContext({ slots });
+const review = (selected, inventory = trusted, draft = normal) => `QUESTION TYPE (task data): image-hotspots\nSOURCE EXCERPTS (task data): ${selected}\nINSTRUCTOR CONTEXT (task data): ${inventory}\nCURRENT INSTRUCTOR REQUEST (task data): Revise saved reading text.\nDRAFT (task data): ${JSON.stringify(draft)}`;
+assert.equal((await complete(review(evidence), { name: 'question_semantic_review', schema: { properties: {} } })).evidenceIsSufficient, true);
+await assert.rejects(() => complete(review(''), { name: 'question_semantic_review', schema: { properties: {} } }), /no selected-source glossary/);
+await assert.rejects(() => complete(review(`${evidence}\n${decoy}`), { name: 'question_semantic_review', schema: { properties: {} } }), /competing/);
+await assert.rejects(() => complete(review(evidence, ''), { name: 'question_semantic_review', schema: { properties: {} } }), /trusted exact header\/body inventory/);
+await assert.rejects(() => complete(review(evidence, trusted.replace(slots[0].id, 'wrong-slot')), { name: 'question_semantic_review', schema: { properties: {} } }), /match every trusted header\/body/);
+const emptyBody = structuredClone(normal); emptyBody.content.textPatches.find(patch => patch.slotId === slots.find(slot => slot.kind === 'body').id).text = '';
+await assert.rejects(() => complete(review(evidence, trusted, emptyBody), { name: 'question_semantic_review', schema: { properties: {} } }), /match every trusted header\/body/);
+await assert.rejects(() => complete('"latestRequest":"Create H5P.ImageHotspots 1.10"\n"current":null\nEND OF TASK DATA. Respond with one action decision'), /current accepted saved native template/);
+await mkdir('output/h5p-ai-batch10', { recursive: true });
+await writeFile('output/h5p-ai-batch10/fixture-source-guard-smoke.json', JSON.stringify({ passed: 16, sourceOnly: true, exactOpaqueSlotIds: slots.map(slot => slot.id),
+  nativeTextProjectionOnly: true, rejectsLeakedNativeParameters: true, trustedNormalReviewInventory: true, nonemptyBodies: true,
+  noImageInterpretation: true, applicationServicesStarted: false, databaseOrVectorWrites: false, actualProviderCalls: 0, normal, native }, null, 2));
+console.log('Hotspots fixture: 16 bounded source-only scenarios passed; no actual provider calls.'); process.exit(0);

@@ -1,6 +1,8 @@
 import { describe, expect, jest, test } from '@jest/globals';
 import { feedbackReviewSchema, reviewQuestionFeedback } from '../../services/questionFeedbackReview.js';
 
+// Review rules are sent as cacheable instructions; per-question data as prompt.
+const sent = ({ instructions = '', prompt = '' }) => `${instructions}\n\n${prompt}`;
 const question = {
   questionText: 'What is condensation?', correctAnswer: 'Gas changes to liquid.', explanation: 'Original explanation',
   content: { selectionMode: 'single', options: [
@@ -41,8 +43,8 @@ describe('independent question feedback review', () => {
     const model = complete(reviewed);
     await reviewQuestionFeedback(question, { questionType: 'multiple-choice',
       instructorRequest: 'SINGLE-QUESTION TASK. Row: create two questions; do not invent measurements.', complete: model });
-    expect(model.mock.calls[0][0].prompt).toContain('assess only this item and its assigned planned slice');
-    expect(model.mock.calls[0][0].prompt).toContain('do not invent measurements');
+    expect(sent(model.mock.calls[0][0])).toContain('assess only this item and its assigned planned slice');
+    expect(sent(model.mock.calls[0][0])).toContain('do not invent measurements');
   });
   test('repairs contradictory feedback without changing answer flags or mutating the input', async () => {
     const model = complete(reviewed);
@@ -55,7 +57,7 @@ describe('independent question feedback review', () => {
     expect(result.correctAnswer).toBe(question.correctAnswer);
     expect(question.content.options[0].notChosenFeedback).toContain('vaporization');
     expect(result.qualityReview).toBe('ai-feedback-reviewed');
-    expect(model.mock.calls[0][0].prompt).toContain('Condensation is gas to liquid.');
+    expect(sent(model.mock.calls[0][0])).toContain('Condensation is gas to liquid.');
   });
   test('rejects an incorrect answer rather than saving a silently changed key', async () => {
     await expect(reviewQuestionFeedback(question, { questionType: 'multiple-choice', complete: complete({ ...reviewed, answerIsCorrect: false }) })).rejects.toMatchObject({ code: 'QUESTION_QUALITY_REVIEW' });
@@ -65,7 +67,7 @@ describe('independent question feedback review', () => {
     await expect(reviewQuestionFeedback(question, {
       questionType: 'multiple-choice', instructorRequest: 'Ask about a sealed cold glass, not runoff.', complete: model
     })).rejects.toMatchObject({ code: 'QUESTION_QUALITY_REVIEW', message: expect.stringContaining('instruction check') });
-    expect(model.mock.calls[0][0].prompt).toContain('CURRENT INSTRUCTOR REQUEST (task data): Ask about a sealed cold glass, not runoff.');
+    expect(sent(model.mock.calls[0][0])).toContain('CURRENT INSTRUCTOR REQUEST (task data): Ask about a sealed cold glass, not runoff.');
   });
   test.each(['.', ':', '!'])('omission feedback does not inherit a redundant standalone verdict ending in %s', async punctuation => {
     const result = await reviewQuestionFeedback(question, { questionType: 'multiple-choice', complete: complete({ ...reviewed,
@@ -132,8 +134,8 @@ describe('independent question feedback review', () => {
     const model = complete(payload);
     const result = await reviewQuestionFeedback(question, { questionType: 'multiple-choice', complete: model });
     expect(result.explanation).toBe(payload.explanation);
-    expect(model.mock.calls[0][0].prompt).toContain('Write explanation and every rationale directly for the learner');
-    expect(model.mock.calls[0][0].prompt).toContain('Put review observations only in issues');
+    expect(sent(model.mock.calls[0][0])).toContain('Write explanation and every rationale directly for the learner');
+    expect(sent(model.mock.calls[0][0])).toContain('Put review observations only in issues');
   });
   test('renders verified equations and leaves the original question and answer key unchanged', async () => {
     const model = complete({ ...reviewed, calculations: [{ expression: '(18 + 6) / 3', result: 8 }] });
@@ -167,7 +169,7 @@ describe('independent question feedback review', () => {
       .toEqual(incline.content.options.map(({ text, isCorrect }) => ({ text, isCorrect })));
     expect(feedbackReviewSchema.schema.properties.calculations.items).toMatchObject({ required: ['expression'], properties: { expression: { type: 'string' } }, additionalProperties: false });
     expect(feedbackReviewSchema.schema.properties.calculations.items.properties).not.toHaveProperty('result');
-    expect(model.mock.calls[0][0].prompt).toContain('expression only');
+    expect(sent(model.mock.calls[0][0])).toContain('expression only');
   });
   test.each([
     ['wrong distractor derivation', { expression: '12 + 8 - 3', result: 20 }, 'ARITHMETIC_FALSE_EQUALITY'],

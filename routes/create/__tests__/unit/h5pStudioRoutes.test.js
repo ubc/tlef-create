@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, jest, test } from '@jest/globals';
 import express from 'express';
 import request from 'supertest';
+import { imagePairOwnedFixture } from '../fixtures/imagePairOwnedFixture.js';
+import { imageHotspotQuestionOwnedFixture } from '../fixtures/imageHotspotQuestionOwnedFixture.js';
+import { multimediaChoiceOwnedFixture } from '../fixtures/multimediaChoiceOwnedFixture.js';
+import { audioDictationOwnedFixture } from '../fixtures/audioDictationOwnedFixture.js';
 
 const owner = '507f1f77bcf86cd799439011';
 const findOne = jest.fn();
@@ -11,6 +15,7 @@ const complete = jest.fn();
 const deleteContent = jest.fn();
 const getJob = jest.fn();
 const renderContent = jest.fn();
+let signedIn = true;
 jest.unstable_mockModule('../../services/studioGenerationJobs.js', () => ({
   default: { get: getJob, start: async (_owner, _id, work) => { await work(async () => {}); return {}; } },
   serializeStudioJob: value => value
@@ -25,7 +30,10 @@ const editor = {
 };
 jest.unstable_mockModule('../../models/H5PContent.js', () => ({ default: { find, findOne, create, deleteOne: removeRecord } }));
 jest.unstable_mockModule('../../models/Quiz.js', () => ({ default: { findOne } }));
-jest.unstable_mockModule('../../middleware/auth.js', () => ({ authenticateToken: (req, _res, next) => { req.user = { id: owner }; next(); } }));
+jest.unstable_mockModule('../../middleware/auth.js', () => ({ authenticateToken: (req, res, next) => {
+  if (!signedIn) return res.status(401).json({ error: 'Login required' });
+  req.user = { id: owner }; next();
+} }));
 jest.unstable_mockModule('../../services/llmService.js', () => ({ default: { streamCompletion: complete } }));
 jest.unstable_mockModule('../../services/h5pExportService.js', () => ({ buildNativeH5PDocument: jest.fn() }));
 jest.unstable_mockModule('../../services/lumiService.js', () => ({
@@ -41,11 +49,194 @@ const body = { library: 'H5P.Chart 1.2', instructions: 'Create a chart of oaks 1
 
 describe('Studio AI REST boundary', () => {
   beforeEach(() => {
+    signedIn = true;
     jest.clearAllMocks();
     findOne.mockReturnValue(null);
-    complete.mockResolvedValue({ model: 'test', content: JSON.stringify({ title: 'Trees', params: { graphMode: 'barChart', listOfTypes: [{ text: 'Oak', value: 12 }] } }) });
+    complete.mockResolvedValue({ model: 'test', content: JSON.stringify({ title: 'Trees', params: {
+      chartType: 'bar', description: 'Compare the source-reported tree counts.',
+      data: [{ label: 'Oak', value: 12 }, { label: 'Pine', value: 8 }]
+    } }) });
     create.mockImplementation(async value => ({ ...value, _id: 'record' }));
     editor.getContent.mockImplementation(async () => ({ params: { params: parameters } }));
+  });
+
+  test('owned Pair editor-model escapes task quotes only for the official input and leaves stored native media/settings/metadata unchanged', async () => {
+    const source = imagePairOwnedFixture().source;
+    source.parameters.taskDescription = 'Read "energy" &amp; the teacher pairs.';
+    const before = structuredClone(source);
+    findOne.mockResolvedValueOnce({ owner, lumiContentId: 'owned-pair' });
+    editor.getContent.mockResolvedValueOnce({ library: source.library, params: { params: source.parameters, metadata: source.metadata } });
+    const response = await request(app).get('/editor-model/owned-pair');
+    expect(response.status).toBe(200);
+    expect(findOne).toHaveBeenCalledWith({ lumiContentId: 'owned-pair', owner });
+    expect(response.body.data.model.params.taskDescription).toBe('Read &quot;energy&quot; &amp; the teacher pairs.');
+    expect(response.body.data.model.params.cards).toEqual(before.parameters.cards);
+    expect(response.body.data.model.params.behaviour).toBe(true);
+    expect(response.body.data.model.metadata).toEqual(before.metadata);
+    expect(source).toEqual(before); expect(editor.saveOrUpdateContentReturnMetaData).not.toHaveBeenCalled();
+  });
+  test('a non-owned Pair editor-model cannot reach content or quote preparation', async () => {
+    const response = await request(app).get('/editor-model/private-pair');
+    expect(response.status).toBe(404);
+    expect(editor.render).not.toHaveBeenCalled(); expect(editor.getContent).not.toHaveBeenCalled();
+  });
+  test('owned editor loads the scoped Pair text widget as executable JavaScript without private course data', async () => {
+    const response = await request(app).get('/support/image-pair-task-text.js');
+    expect(response.status).toBe(200); expect(response.headers['content-type']).toContain('application/javascript');
+    expect(response.headers['cache-control']).toBe('no-cache');
+    expect(response.text).toContain('ns.widgets.createImagePairTaskText');
+    expect(response.text).toContain('ns.Text.call'); expect(response.text).not.toContain(owner);
+  });
+  test('owned Find editor response prepares every editable native plain field without touching stored media, geometry, answers or metadata', async () => {
+    const source = imageHotspotQuestionOwnedFixture().source, settings = source.parameters.imageHotspotQuestion.hotspotSettings;
+    settings.taskDescription = 'Read "energy" &amp;amp; retain the target.';
+    settings.hotspot[0].userSettings.feedbackText = 'Correct "teacher" feedback &amp;amp; literal.';
+    settings.noneSelectedFeedback = 'Empty "teacher" feedback.';
+    settings.l10n.retryText = 'Retry "teacher" task'; settings.l10n.closeText = 'Close "teacher" popup';
+    source.parameters.scoreBarLabel = 'Teacher ":num" out of :total'; source.parameters.a11yRetry = 'Retry "teacher" selection';
+    const before = structuredClone(source);
+    findOne.mockResolvedValueOnce({ owner, lumiContentId: 'owned-find' });
+    editor.getContent.mockResolvedValueOnce({ library: source.library, params: { params: source.parameters, metadata: source.metadata } });
+    const response = await request(app).get('/editor-model/owned-find');
+    expect(response.status).toBe(200); expect(findOne).toHaveBeenCalledWith({ lumiContentId: 'owned-find', owner });
+    const params = response.body.data.model.params, changed = params.imageHotspotQuestion.hotspotSettings;
+    expect(changed.taskDescription).toBe('Read &quot;energy&quot; &amp;amp; retain the target.');
+    expect(changed.hotspot[0].userSettings.feedbackText).toBe('Correct &quot;teacher&quot; feedback &amp;amp; literal.');
+    expect(changed.noneSelectedFeedback).toBe('Empty &quot;teacher&quot; feedback.');
+    expect(changed.l10n).toEqual({ retryText: 'Retry &quot;teacher&quot; task', closeText: 'Close &quot;teacher&quot; popup' });
+    expect(params.scoreBarLabel).toBe('Teacher &quot;:num&quot; out of :total'); expect(params.a11yRetry).toBe('Retry &quot;teacher&quot; selection');
+    expect(params.imageHotspotQuestion.backgroundImageSettings).toEqual(before.parameters.imageHotspotQuestion.backgroundImageSettings);
+    expect(changed.hotspot[0].computedSettings).toEqual(settings.hotspot[0].computedSettings);
+    expect(changed.hotspot.map(region => region.userSettings.correct)).toEqual([true, false]);
+    expect(response.body.data.model.metadata).toEqual(before.metadata); expect(source).toEqual(before);
+    expect(editor.saveOrUpdateContentReturnMetaData).not.toHaveBeenCalled();
+  });
+  test('a foreign Find editor request cannot load content or prepare protected teacher fields', async () => {
+    expect((await request(app).get('/editor-model/private-find')).status).toBe(404);
+    expect(editor.render).not.toHaveBeenCalled(); expect(editor.getContent).not.toHaveBeenCalled();
+  });
+  test('Find editor support serves only the scoped real Text subtype as noncached JavaScript', async () => {
+    const response = await request(app).get('/support/find-hotspot-plain-text.js');
+    expect(response.status).toBe(200); expect(response.headers['content-type']).toContain('application/javascript');
+    expect(response.headers['cache-control']).toBe('no-cache');
+    expect(response.text).toContain('ns.widgets.createImageHotspotQuestionPlainText');
+    expect(response.text).toContain('ns.Text.call'); expect(response.text).not.toContain(owner);
+  });
+  test('MMC editor response protects all parameters while preparing only native plain input quotes', async () => {
+    const source = multimediaChoiceOwnedFixture({ header: true }).source;
+    source.parameters.question = '<p>Keep "rich body" &amp;amp; teacher task.</p>';
+    source.parameters.l10n.result = 'Teacher ":num" of :total &amp;amp; literal';
+    source.parameters.l10n.confirmRetry.header = 'Retry "teacher" task?';
+    source.parameters.l10n.confirmRetry.body = '<p>Keep "HTML" &amp;amp; body.</p>';
+    source.parameters.overallFeedback[0].feedback = 'Teacher "feedback" &amp;amp; literal';
+    const images = [source.parameters.media.type, ...source.parameters.options.map(option => option.media)];
+    for (const [index, child] of images.entries()) {
+      for (const field of ['alt', 'title', 'contentName', 'expandImage', 'minimizeImage']) {
+        child.params[field] = `Teacher ${index} "${field}" &amp;amp; literal`;
+      }
+    }
+    const before = structuredClone(source), expected = structuredClone(source.parameters);
+    expected.l10n.result = 'Teacher &quot;:num&quot; of :total &amp;amp; literal';
+    expected.l10n.confirmRetry.header = 'Retry &quot;teacher&quot; task?';
+    expected.overallFeedback[0].feedback = 'Teacher &quot;feedback&quot; &amp;amp; literal';
+    for (const child of [expected.media.type, ...expected.options.map(option => option.media)]) {
+      for (const field of ['alt', 'title', 'contentName', 'expandImage', 'minimizeImage']) {
+        child.params[field] = child.params[field].replaceAll('"', '&quot;');
+      }
+    }
+    findOne.mockResolvedValueOnce({ owner, lumiContentId: 'owned-mmc' });
+    editor.getContent.mockResolvedValueOnce({ library: source.library, params: { params: source.parameters, metadata: source.metadata } });
+    const response = await request(app).get('/editor-model/owned-mmc');
+    expect(response.status).toBe(200); expect(findOne).toHaveBeenCalledWith({ lumiContentId: 'owned-mmc', owner });
+    expect(response.body.data.model.params).toEqual(expected);
+    expect(response.body.data.model.metadata).toEqual(before.metadata); expect(source).toEqual(before);
+    expect(editor.saveOrUpdateContentReturnMetaData).not.toHaveBeenCalled();
+  });
+  test('MMC editor support is authenticated noncached JavaScript and foreign editor content is unavailable', async () => {
+    const response = await request(app).get('/support/multimedia-choice-plain-text.js');
+    expect(response.status).toBe(200); expect(response.headers['content-type']).toContain('application/javascript');
+    expect(response.headers['cache-control']).toBe('no-cache');
+    expect(response.text).toContain('ns.widgets.createMultimediaChoicePlainText');
+    expect(response.text).toContain('ns.Text.call'); expect(response.text).not.toContain(owner);
+    expect((await request(app).get('/editor-model/private-mmc')).status).toBe(404);
+    expect(editor.render).not.toHaveBeenCalled(); expect(editor.getContent).not.toHaveBeenCalled();
+    signedIn = false;
+    expect((await request(app).get('/support/multimedia-choice-plain-text.js')).status).toBe(401);
+    expect((await request(app).get('/editor-model/owned-mmc')).status).toBe(401);
+    expect(editor.render).not.toHaveBeenCalled(); expect(editor.getContent).not.toHaveBeenCalled();
+  });
+  test('Dictation1.3 editor response quotes only native plain fields while audio, transcript meaning, task HTML and metadata remain unchanged in storage', async () => {
+    const source = audioDictationOwnedFixture().source;
+    source.parameters.taskDescription = '<p>Keep "rich" teacher task &amp;amp; unchanged.</p>';
+    source.parameters.sentences[0].text = 'Teacher "answer" &amp;amp; unchanged';
+    source.parameters.sentences[0].description = 'Teacher "sentence"';
+    source.parameters.l10n = { tryAgain: 'Retry "teacher" task' };
+    const before = structuredClone(source), expected = structuredClone(source.parameters);
+    expected.sentences[0].text = 'Teacher &quot;answer&quot; &amp;amp; unchanged';
+    expected.sentences[0].description = 'Teacher &quot;sentence&quot;';
+    expected.sentences[1].description = 'Teacher sentence 2 &quot;speaker&quot; &amp; source';
+    expected.l10n.tryAgain = 'Retry &quot;teacher&quot; task';
+    findOne.mockResolvedValueOnce({ owner, lumiContentId: 'owned-audio-dictation' });
+    editor.getContent.mockResolvedValueOnce({ library: source.library, params: { params: source.parameters, metadata: source.metadata } });
+    const response = await request(app).get('/editor-model/owned-audio-dictation');
+    expect(response.status).toBe(200); expect(findOne).toHaveBeenCalledWith({ lumiContentId: 'owned-audio-dictation', owner });
+    expect(response.body.data.model.params).toEqual(expected);
+    expect(response.body.data.model.metadata).toEqual(before.metadata);
+    expect(source).toEqual(before); expect(editor.saveOrUpdateContentReturnMetaData).not.toHaveBeenCalled();
+  });
+  test('legacy Dictation1.4 editor parameters are not reinterpreted as the new audio-owned type', async () => {
+    const source = audioDictationOwnedFixture().source;
+    source.parameters.sentences[0].text = 'Legacy "answer"';
+    const before = structuredClone(source.parameters);
+    findOne.mockResolvedValueOnce({ owner, lumiContentId: 'legacy-dictation' });
+    editor.getContent.mockResolvedValueOnce({ library: 'H5P.Dictation 1.4', params: { params: source.parameters, metadata: source.metadata } });
+    const response = await request(app).get('/editor-model/legacy-dictation');
+    expect(response.status).toBe(200); expect(response.body.data.model.params).toEqual(before);
+    expect(source.parameters).toEqual(before);
+  });
+  test('Dictation support requires authentication and a foreign editor request never loads private audio or transcripts', async () => {
+    const response = await request(app).get('/support/audio-dictation-plain-text.js');
+    expect(response.status).toBe(200); expect(response.headers['content-type']).toContain('application/javascript');
+    expect(response.headers['cache-control']).toBe('no-cache');
+    expect(response.text).toContain('ns.widgets.createAudioDictationPlainText');
+    expect(response.text).toContain('ns.Text.call'); expect(response.text).not.toContain(owner);
+    expect((await request(app).get('/editor-model/foreign-dictation')).status).toBe(404);
+    expect(editor.render).not.toHaveBeenCalled(); expect(editor.getContent).not.toHaveBeenCalled();
+    signedIn = false;
+    expect((await request(app).get('/support/audio-dictation-plain-text.js')).status).toBe(401);
+    expect((await request(app).get('/editor-model/owned-dictation')).status).toBe(401);
+    expect(editor.render).not.toHaveBeenCalled(); expect(editor.getContent).not.toHaveBeenCalled();
+  });
+  test.each(['H5P.Column 1.18', 'H5P.QuestionSet 1.20', 'H5P.InteractiveBook 1.11'])('owned %s editor-model prepares each nested MMC while preserving source native fields', async library => {
+    const sources = [false, true].map(header => multimediaChoiceOwnedFixture({ header }).source);
+    sources.forEach((source, index) => {
+      source.parameters.l10n.result = `Teacher ${index} ":num" of :total &amp;amp; literal`;
+      source.parameters.overallFeedback[0].feedback = `Teacher ${index} "feedback"`;
+      source.parameters.options.forEach((option, child) => { option.media.params.alt = `Image ${index}.${child} "quoted" &amp;amp; literal`; });
+    });
+    const children = sources.map((source, index) => ({ library: source.library, params: source.parameters, metadata: source.metadata,
+      subContentId: `${index + 1}1111111-aaaa-4bbb-8ccc-123456789abc` }));
+    const column = { content: children.map(content => ({ content, useSeparator: 'auto' })) };
+    const params = library.startsWith('H5P.Column') ? column : library.startsWith('H5P.QuestionSet') ? { questions: children }
+      : { chapters: [{ library: 'H5P.Column 1.18', params: column, metadata: { title: 'Teacher chapter', license: 'CC BY' } }] };
+    const metadata = { title: 'Teacher "container"', license: 'CC BY', authors: [{ name: 'Teacher', role: 'Author' }] };
+    const before = structuredClone({ params, metadata });
+    findOne.mockResolvedValueOnce({ owner, lumiContentId: 'owned-nested-mmc' });
+    editor.getContent.mockResolvedValueOnce({ library, params: { params, metadata } });
+    const response = await request(app).get('/editor-model/owned-nested-mmc');
+    expect(response.status).toBe(200); expect(findOne).toHaveBeenCalledWith({ lumiContentId: 'owned-nested-mmc', owner });
+    const output = response.body.data.model.params;
+    const actual = library.startsWith('H5P.Column') ? output.content.map(row => row.content)
+      : library.startsWith('H5P.QuestionSet') ? output.questions : output.chapters[0].params.content.map(row => row.content);
+    actual.forEach((child, index) => {
+      expect(child.params.l10n.result).toBe(`Teacher ${index} &quot;:num&quot; of :total &amp;amp; literal`);
+      expect(child.params.overallFeedback[0].feedback).toBe(`Teacher ${index} &quot;feedback&quot;`);
+      child.params.options.forEach((option, position) => expect(option.media.params.alt).toBe(`Image ${index}.${position} &quot;quoted&quot; &amp;amp; literal`));
+      expect(child.metadata).toEqual(children[index].metadata); expect(child.subContentId).toBe(children[index].subContentId);
+      expect(child.params.options.map(option => option.correct)).toEqual(sources[index].parameters.options.map(option => option.correct));
+    });
+    expect(response.body.data.model.metadata).toEqual(metadata); expect({ params, metadata }).toEqual(before);
+    expect(editor.saveOrUpdateContentReturnMetaData).not.toHaveBeenCalled();
   });
   test('validates course filters and keeps every activity listing owner-scoped', async () => {
     const folderId = '507f1f77bcf86cd799439012';
@@ -94,7 +285,7 @@ describe('Studio AI REST boundary', () => {
   test('renders owned previews with the native toolbar and rejects non-owned content', async () => {
     expect((await request(app).get('/contents/private/preview')).status).toBe(404);
     expect(renderContent).not.toHaveBeenCalled();
-    findOne.mockResolvedValueOnce({ owner });
+    findOne.mockResolvedValue({ owner, lumiContentId: 'owned' });
     renderContent.mockResolvedValueOnce('<!doctype html><html></html>');
     const response = await request(app).get('/contents/owned/preview');
     expect(response.status).toBe(200);
@@ -136,6 +327,9 @@ describe('Studio AI REST boundary', () => {
     expect(response.status).toBe(201);
     expect(create).toHaveBeenCalledWith(expect.objectContaining({ owner, source: 'ai-studio', status: 'draft', aiGeneration: expect.objectContaining({ validation: 'structural' }) }));
     expect(response.body.data.content.contentId).toBe('123');
+    expect(editor.saveOrUpdateContentReturnMetaData.mock.calls[0][1]).toMatchObject({
+      graphMode: 'barChart', listOfTypes: [{ text: 'Oak', value: 12 }, { text: 'Pine', value: 8 }]
+    });
     expect(JSON.stringify(create.mock.calls)).not.toContain(body.instructions);
   });
   test('rejects a non-owned template before reading Lumi files or calling the model', async () => {

@@ -159,7 +159,7 @@
 }
 
 .dashboard-progress span.is-complete {
-    background: var(--color-success, #3a9d66);
+    background: var(--color-muted-foreground);
 }
 
 .dashboard-progress span.is-current {
@@ -204,20 +204,6 @@
     background: var(--color-primary-hover);
 }
 
-.dashboard-course-row {
-    display: grid;
-    grid-template-columns: minmax(180px, 1fr) auto auto;
-    gap: var(--spacing-lg);
-    align-items: center;
-    padding: var(--spacing-md) var(--spacing-lg);
-    border-bottom: 1px solid var(--color-border);
-}
-
-.dashboard-course-row:last-child {
-    border-bottom: 0;
-}
-
-.dashboard-course-name,
 .dashboard-text-button {
     padding: 0;
     color: var(--color-foreground);
@@ -225,29 +211,6 @@
     border: 0;
     text-align: left;
     cursor: pointer;
-}
-
-.dashboard-course-name strong,
-.dashboard-course-name small {
-    display: block;
-}
-
-.dashboard-course-name strong {
-    font-size: var(--font-size-base);
-}
-
-.dashboard-course-name small {
-    margin-top: 3px;
-    color: var(--color-muted-foreground);
-}
-
-.dashboard-course-counts {
-    color: var(--color-muted-foreground);
-    font-size: var(--font-size-sm);
-    white-space: nowrap;
-}
-
-.dashboard-text-button {
     display: inline-flex;
     align-items: center;
     gap: 3px;
@@ -256,7 +219,6 @@
     white-space: nowrap;
 }
 
-.dashboard-course-name:hover strong,
 .dashboard-text-button:hover {
     text-decoration: underline;
     text-underline-offset: 3px;
@@ -411,15 +373,6 @@
         align-self: flex-start;
     }
 
-    .dashboard-course-row {
-        grid-template-columns: minmax(0, 1fr) auto;
-        gap: var(--spacing-md);
-    }
-
-    .dashboard-course-counts {
-        display: none;
-    }
-
     .dashboard-empty-steps {
         grid-template-columns: 1fr;
     }
@@ -435,8 +388,7 @@
     }
 
     .dashboard-resume-card,
-    .dashboard-panel-heading,
-    .dashboard-course-row {
+    .dashboard-panel-heading {
         padding: var(--spacing-md);
     }
 

@@ -18,9 +18,14 @@ import { sendOpenAIMessageOnce } from '../utils/openAICompletion.js';
 import { withModelTokenReceipt } from './authoring/authoringTokenUsage.js';
 import { sourceScenarioChoiceCounts } from '../utils/branchingScenarioBuilder.js';
 import { questionAuthoringStrategies } from './questionAuthoringStrategies.js';
+import { TIMELINE_EVIDENCE_ERROR } from './dataActivityContracts.js';
+import { IFRAME_TEXT_TYPE, iframeTextQuestionSchema } from './iframeTextContracts.js';
+import { informationWallQuestionSchema } from './textLessonContracts.js';
 import { legacyQuestionAIStrategy } from './legacyQuestionAIStrategy.js';
 import { isQuestionReviewLifecycleError } from './questionReviewContract.js';
+import { flaggedDraftFromReview } from './questionReviewAdvisory.js';
 import {
+  splitCacheablePrompt,
   buildOpenAIIncompleteResponseError,
   buildOpenAIStreamingRequest,
   extractBalancedJson,
@@ -127,6 +132,20 @@ export function scoreObjectiveSectionMatch(objectiveText = '', section = {}) {
   const titleMatches = [...objectiveWords].filter(word => titleWords.has(word)).length;
   const contentMatches = [...objectiveWords].filter(word => contentWords.has(word)).length;
   return (titleMatches * 3 + contentMatches) / objectiveWords.size + (section.isMajor ? 0.01 : 0);
+}
+
+function getQuestionDraftSchema(questionType) {
+  if (questionType === IFRAME_TEXT_TYPE) return { name: 'iframe_text_draft', schema: iframeTextQuestionSchema() };
+  if (questionType === 'information-wall') return { name: 'information_wall_draft', schema: informationWallQuestionSchema() };
+  return null;
+}
+
+
+// A batch item's generation prompt carries default generator guidance, history
+// summaries and the row text (already sent as the instructor request). When the
+// batch supplies the instructor-authored part separately, review only that.
+function reviewerPromptContext(questionConfig, generationPrompt) {
+  return typeof questionConfig?.reviewContext === 'string' ? questionConfig.reviewContext : generationPrompt;
 }
 
 class QuizLLMService {
@@ -308,9 +327,19 @@ class QuizLLMService {
     reasoningEffort = null,
     jsonMode = false,
     jsonSchema = null,
+    instructions: providedInstructions = '',
+    promptCacheKey = null,
+    cacheSplit = null,
+    tools = null,
+    toolChoice = null,
     signal = undefined
   }, onStreamChunk = null) {
     signal?.throwIfAborted();
+    // Providers cache a separate stable instructions block, not a shared input
+    // prefix. A caller marks where its stable rules end; the rules before the
+    // marker are sent as instructions so repeated calls reuse that cache.
+    let instructions = providedInstructions;
+    if (!instructions) ({ instructions, prompt } = splitCacheablePrompt(prompt, cacheSplit));
     const llmConfig = providedLLMConfig || await this.resolveUserLLMConfig(userId);
     const { provider, model } = llmConfig;
     return withModelTokenReceipt({ provider, model }, async receipt => {
@@ -318,6 +347,8 @@ class QuizLLMService {
       let finalResponseText = '';
       let incompleteReason = '';
       let providerUsage, responseId, finishReason;
+      // Native function calls, keyed by call id (Responses) or stream index (Chat).
+      const toolCalls = new Map();
       let responseModel = model;
       const capture = value => {
         if (value.usage != null) providerUsage = value.usage;
@@ -342,7 +373,9 @@ class QuizLLMService {
           reasoningEffort,
           jsonMode,
           // Keep older models and third-party compatible endpoints on JSON mode.
-          jsonSchema: supportsOpenAIStructuredOutputs(model, endpoint) ? jsonSchema : null
+          jsonSchema: supportsOpenAIStructuredOutputs(model, endpoint) ? jsonSchema : null,
+          instructions, promptCacheKey, tools, toolChoice,
+          officialEndpoint: endpoint.replace(/\/$/, '') === 'https://api.openai.com/v1'
         });
         let stream;
         try {
@@ -362,6 +395,20 @@ class QuizLLMService {
               finishReason: chunk.choices?.[0]?.finish_reason });
           }
           signal?.throwIfAborted();
+          if (useResponsesApi) {
+            const items = chunk.type === 'response.output_item.done' ? [chunk.item]
+              : ['response.completed', 'response.incomplete'].includes(chunk.type) ? chunk.response?.output || [] : [];
+            for (const item of items) if (item?.type === 'function_call') {
+              toolCalls.set(item.call_id || item.id, { name: item.name, arguments: item.arguments || '{}' });
+            }
+          } else {
+            for (const call of chunk.choices?.[0]?.delta?.tool_calls || []) {
+              const entry = toolCalls.get(call.index) || { name: '', arguments: '' };
+              if (call.function?.name) entry.name = call.function.name;
+              if (call.function?.arguments) entry.arguments += call.function.arguments;
+              toolCalls.set(call.index, entry);
+            }
+          }
           const textChunk = useResponsesApi
             ? (chunk.type === 'response.output_text.delta' ? chunk.delta : '')
             : chunk.choices?.[0]?.delta?.content;
@@ -398,7 +445,9 @@ class QuizLLMService {
       } else {
         const options = this.getSendMessageOptions(temperature, maxTokens, llmConfig);
         const requestLLM = this.createLLMForConfig(llmConfig);
-        const messages = [{ role: 'user', content: prompt }];
+        // Non-OpenAI providers receive instructions inline; native tools are
+        // not offered there, so callers fall back to their JSON text protocol.
+        const messages = [{ role: 'user', content: instructions ? `${instructions}\n\n${prompt}` : prompt }];
         const response = await requestLLM.streamConversation(
           messages,
           chunk => {
@@ -443,7 +492,8 @@ class QuizLLMService {
         });
       }
 
-      if (!accumulatedContent.trim()) {
+      const calls = [...toolCalls.values()].filter(call => call.name);
+      if (!accumulatedContent.trim() && !calls.length) {
         throw new Error(`Model ${model} completed without returning output text`);
       }
 
@@ -454,7 +504,7 @@ class QuizLLMService {
         model
       });
 
-      return { content: accumulatedContent, model: responseModel,
+      return { content: accumulatedContent, model: responseModel, ...(calls.length ? { toolCalls: calls } : {}),
         ...(providerUsage ? { usage: normalizeCompletionUsage(providerUsage), providerUsage } : {}),
         ...(responseId ? { metadata: { provider, id: responseId, finishReason } } : {}) };
     });
@@ -476,21 +526,30 @@ class QuizLLMService {
       questionType, relevantContent, repairObservation, signal, requiredLearningGoals: questionConfig.requiredLearningGoals,
       instructorRequest: questionConfig.instructorPrompt ?? questionConfig.customPrompt ?? '',
       instructorContext: [normalizeLearningObjectiveText(questionConfig.learningObjective), questionConfig.courseContext,
-        normalizeOptionalText(questionConfig.customPrompt)].filter(Boolean).join('\n\n'),
+        reviewerPromptContext(questionConfig, normalizeOptionalText(questionConfig.customPrompt))].filter(Boolean).join('\n\n'),
       complete: options => paidCompletion
         ? paidCompletion({ phase: 'feedback_review', prompt: options.prompt, invoke: () => this.streamCompletion({ ...options, llmConfig, signal }) })
         : this.streamCompletion({ ...options, llmConfig, signal })
+    }).catch(error => {
+      const flagged = questionConfig.reviewAdvisory === true ? flaggedDraftFromReview(structuredClone(repairDraft), error) : null;
+      if (flagged) return flagged;
+      throw error;
     });
     signal?.throwIfAborted();
     return { success: true, promptUsed: repairDraft.prompt, questionData: { ...questionData, type: questionType,
       difficulty: questionConfig.difficulty || 'moderate',
       generationMetadata: { ...repairDraft.generationMetadata, llmModel: llmConfig.model,
-        qualityReview: questionData.qualityReview, reviewSummary: questionData.reviewSummary, generationMethod: 'feedback-repair' } } };
+        qualityReview: questionData.qualityReview, reviewSummary: questionData.reviewSummary, reviewFlags: questionData.reviewFlags, generationMethod: 'feedback-repair' } } };
   }
 
   async generateQuestionStreaming(questionConfig, onStreamChunk = null) {
+    if (questionConfig.materialImage !== undefined) {
+      return (await import('./materialImageQuestionGenerationService.js')).generateMaterialImageQuestionFromConfig(questionConfig);
+    }
     if (questionConfig.repairDraft) return this.repairQuestionFeedback(questionConfig);
     assertQuestionTypeAvailable(questionConfig.questionType);
+    const customGeneration = questionAuthoringStrategies.resolve(questionConfig.questionType).generate;
+    if (customGeneration) return customGeneration({ questionConfig, llmService: this, onStreamChunk, streaming: true });
     const {
       learningObjective,
       questionType,
@@ -547,7 +606,7 @@ class QuizLLMService {
       // Call LLM with streaming support
       const startTime = Date.now();
       const temperature = this.getTemperatureForQuestionType(questionType);
-      const isLongFormQuestion = ['branching-scenario', 'documentation-tool'].includes(questionType);
+      const isLongFormQuestion = ['branching-scenario', 'documentation-tool', 'advent-calendar', 'information-wall', 'game-map', 'personality-quiz', 'impressive-presentation', 'speak-the-words-set', 'h5p-summary', 'questionnaire', 'timeline', 'course-presentation', 'drag-and-drop'].includes(questionType);
       const { maxTokens, reasoningEffort } = getQuestionCompletionOptions(model, isLongFormQuestion);
       
       let accumulatedContent = '';
@@ -561,6 +620,9 @@ class QuizLLMService {
         maxTokens,
         reasoningEffort,
         jsonMode: true,
+        jsonSchema: getQuestionDraftSchema(questionType),
+        promptCacheKey: `create-generate-${String(questionType).replace(/[^\w.-]/g, '').slice(0, 30)}-v1`,
+        cacheSplit: 'TASK DATA\n\n',
         signal
       }, onStreamChunk);
       accumulatedContent = response.content;
@@ -572,15 +634,19 @@ class QuizLLMService {
       const finalContent = accumulatedContent || response.content || '';
       console.log(`🔍 Final content length: ${finalContent.length} chars`);
 
-      // Parse and validate response
-      const questionData = await questionAuthoringStrategies.resolve(questionType).review({
-        draft: this.parseAndValidateResponse(finalContent, questionType, selectionMode, branchingLayers, branchingChoices,
-          sourceScenarioChoiceCounts(relevantContent, branchingLayers, branchingChoices)),
-        questionType, relevantContent, requiredLearningGoals, signal, instructorRequest: instructorPromptText, instructorContext: [learningObjectiveText, courseContext, customPromptText].filter(Boolean).join('\n\n'), complete: options => this.streamCompletion({ ...options, maxTokens: isGpt5Family(llmConfig.model) ? options.maxTokens : Math.min(options.maxTokens, 4000), llmConfig, signal })
-      }).catch(error => {
-        if (error.repairDraft) error.repairDraft.prompt = prompt;
-        throw error;
-      });
+      const draft = this.parseAndValidateResponse(finalContent, questionType, selectionMode, branchingLayers, branchingChoices,
+        sourceScenarioChoiceCounts(relevantContent, branchingLayers, branchingChoices));
+      const questionData = questionConfig.skipAiReview === true ? { ...draft, qualityReview: 'ai-review-skipped' }
+        : await questionAuthoringStrategies.resolve(questionType).review({
+          draft, questionType, relevantContent, requiredLearningGoals, signal, instructorRequest: instructorPromptText,
+          instructorContext: [learningObjectiveText, courseContext, reviewerPromptContext(questionConfig, customPromptText)].filter(Boolean).join('\n\n'),
+          complete: options => this.streamCompletion({ ...options, maxTokens: isGpt5Family(llmConfig.model) ? options.maxTokens : Math.min(options.maxTokens, 4000), llmConfig, signal })
+        }).catch(error => {
+          if (error.repairDraft) error.repairDraft.prompt = prompt;
+          const flagged = questionConfig.reviewAdvisory === true ? flaggedDraftFromReview(draft, error) : null;
+          if (flagged) return flagged;
+          throw error;
+        });
       signal?.throwIfAborted();
       const processingTime = Date.now() - startTime;
       
@@ -612,6 +678,7 @@ class QuizLLMService {
             llmModel: responseModel,
             qualityReview: questionData.qualityReview,
             reviewSummary: questionData.reviewSummary,
+            reviewFlags: questionData.reviewFlags,
             generationPrompt: prompt,
             learningObjective: learningObjectiveText || null,
             subObjective: this.generateSubObjective(assessmentContext, questionType),
@@ -632,7 +699,7 @@ class QuizLLMService {
       signal?.throwIfAborted();
       const providerFailure = normalizeModelServiceError(error);
       if (providerFailure.code === 'MODEL_SERVICE_LIMIT_REACHED') throw providerFailure;
-      if (isQuestionReviewLifecycleError(error) || error.code === 'QUESTION_QUALITY_REVIEW' || error.code === 'QUESTION_INVALID_RESPONSE' || error.name === 'AbortError'
+      if (isQuestionReviewLifecycleError(error) || error.code === 'QUESTION_QUALITY_REVIEW' || error.code === 'QUESTION_INVALID_RESPONSE' || error.code === TIMELINE_EVIDENCE_ERROR || error.name === 'AbortError'
         || error.name === 'APIUserAbortError' || error.code === 'ABORT_ERR') throw error;
       if (questionConfig.disableGenerationFallback) throw error;
       console.error(`❌ Streaming generation failed: ${error.message}`);
@@ -667,8 +734,13 @@ class QuizLLMService {
    * Generate a high-quality question using LLM + RAG content
    */
   async generateQuestion(questionConfig) {
+    if (questionConfig.materialImage !== undefined) {
+      return (await import('./materialImageQuestionGenerationService.js')).generateMaterialImageQuestionFromConfig(questionConfig);
+    }
     if (questionConfig.repairDraft) return this.repairQuestionFeedback(questionConfig);
     assertQuestionTypeAvailable(questionConfig.questionType);
+    const customGeneration = questionAuthoringStrategies.resolve(questionConfig.questionType).generate;
+    if (customGeneration) return customGeneration({ questionConfig, llmService: this, onStreamChunk: null, streaming: false });
     const {
       learningObjective,
       questionType,
@@ -735,14 +807,16 @@ class QuizLLMService {
       // Call LLM with default settings from .env
       const startTime = Date.now();
       const temperature = this.getTemperatureForQuestionType(questionType);
-      const isLongFormQuestion = ['branching-scenario', 'documentation-tool'].includes(questionType);
+      const isLongFormQuestion = ['branching-scenario', 'documentation-tool', 'advent-calendar', 'information-wall', 'game-map', 'personality-quiz', 'impressive-presentation', 'speak-the-words-set', 'h5p-summary', 'questionnaire', 'timeline', 'course-presentation', 'drag-and-drop'].includes(questionType);
       const { maxTokens, reasoningEffort } = getQuestionCompletionOptions(llmConfig.model, isLongFormQuestion);
 
       const options = this.getSendMessageOptions(temperature, maxTokens, llmConfig, reasoningEffort);
       if (llmConfig.provider === 'openai') options.responseFormat = 'json';
       signal?.throwIfAborted();
-      const response = await invokePaid('draft', prompt,
-        () => llm.sendMessage(prompt, { ...options, ...(llmConfig.provider === 'openai' && signal ? { signal } : {}) }));
+      const jsonSchema = getQuestionDraftSchema(questionType);
+      const response = await invokePaid('draft', prompt, () => jsonSchema
+        ? this.streamCompletion({ prompt, llmConfig, temperature, maxTokens, reasoningEffort, jsonMode: true, jsonSchema, signal })
+        : llm.sendMessage(prompt, { ...options, ...(llmConfig.provider === 'openai' && signal ? { signal } : {}) }));
       signal?.throwIfAborted();
       const responseContent = normalizeOptionalText(response?.content);
       if (!responseContent) {
@@ -752,13 +826,19 @@ class QuizLLMService {
       console.log(`⏱️ LLM response received in ${Date.now() - startTime}ms`);
       console.log(`🔍 Raw LLM response:`, responseContent.substring(0, 500) + '...');
 
-      // Parse and validate response
-      const questionData = await questionAuthoringStrategies.resolve(questionType).review({
-        draft: this.parseAndValidateResponse(responseContent, questionType, selectionMode, branchingLayers, branchingChoices,
-          sourceScenarioChoiceCounts(relevantContent, branchingLayers, branchingChoices)),
-        questionType, relevantContent, requiredLearningGoals, signal, instructorRequest: instructorPromptText, instructorContext: [learningObjectiveText, courseContext, customPromptText].filter(Boolean).join('\n\n'), complete: options => invokePaid('feedback_review', options.prompt,
-          () => this.streamCompletion({ ...options, maxTokens: isGpt5Family(llmConfig.model) ? options.maxTokens : Math.min(options.maxTokens, 4000), llmConfig, signal }))
-      });
+      const draft = this.parseAndValidateResponse(responseContent, questionType, selectionMode, branchingLayers, branchingChoices,
+        sourceScenarioChoiceCounts(relevantContent, branchingLayers, branchingChoices));
+      const questionData = questionConfig.skipAiReview === true ? { ...draft, qualityReview: 'ai-review-skipped' }
+        : await questionAuthoringStrategies.resolve(questionType).review({
+          draft, questionType, relevantContent, requiredLearningGoals, signal, instructorRequest: instructorPromptText,
+          instructorContext: [learningObjectiveText, courseContext, reviewerPromptContext(questionConfig, customPromptText)].filter(Boolean).join('\n\n'),
+          complete: options => invokePaid('feedback_review', options.prompt,
+            () => this.streamCompletion({ ...options, maxTokens: isGpt5Family(llmConfig.model) ? options.maxTokens : Math.min(options.maxTokens, 4000), llmConfig, signal }))
+        }).catch(error => {
+          const flagged = questionConfig.reviewAdvisory === true ? flaggedDraftFromReview(draft, error) : null;
+          if (flagged) return flagged;
+          throw error;
+        });
       signal?.throwIfAborted();
       const processingTime = Date.now() - startTime;
       
@@ -789,6 +869,7 @@ class QuizLLMService {
             llmModel: response.model || llmConfig.model,
             qualityReview: questionData.qualityReview,
             reviewSummary: questionData.reviewSummary,
+            reviewFlags: questionData.reviewFlags,
             generationPrompt: prompt,
             learningObjective: learningObjectiveText || null,
             subObjective: this.generateSubObjective(assessmentContext, questionType),
@@ -837,32 +918,19 @@ class QuizLLMService {
     // their format contract through getFormatInstructions below.
     const strategyPrompt = await questionAuthoringStrategies.resolve(questionType).buildPrompt({
       questionType, learningObjective, relevantContent: contentArray, difficulty, courseContext,
-      previousQuestions, customPrompt, selectionMode, branchingLayers, branchingChoices, instructorPrompt
+      previousQuestions, customPrompt, selectionMode, branchingLayers, branchingChoices, instructorPrompt,
+      contentText, previousQuestionsText
     });
     if (strategyPrompt !== null) return strategyPrompt;
 
-    // The objective grounds the task; explicit instructor constraints narrow it.
-    const contextSection = learningObjective
-      ? `LEARNING OBJECTIVE:\n${learningObjective}`
-      : `TASK CONTEXT (provided by instructor):\n${customPrompt}`;
+    // Stable rules and the output format come first so providers can reuse
+    // the cached prefix across every question of this type; the task data
+    // that changes per question follows at the end.
+    const target = learningObjective ? 'learning objective' : 'task context';
+    const staticPrompt = `You are an expert educational assessment designer specializing in creating high-quality, pedagogically sound quiz questions. Your task is to generate a ${questionType} question that effectively assesses student understanding of the TASK DATA at the end of this prompt.
 
-    const basePrompt = `You are an expert educational assessment designer specializing in creating high-quality, pedagogically sound quiz questions. Your task is to generate a ${questionType} question that effectively assesses student understanding.
-
-${contextSection}
-
-COURSE CONTEXT:
-${courseContext || 'General academic course'}
-
-RELEVANT COURSE MATERIALS:
-${contentText || 'No specific course materials provided - use general knowledge related to the learning objective.'}
-
-DIFFICULTY LEVEL: ${difficulty}
-
-QUESTION TYPE: ${questionType}
-${previousQuestionsText}
-
-INSTRUCTIONS:${customPrompt && learningObjective ? '\n⚠️ ADDITIONAL USER REQUIREMENTS (MUST FOLLOW): ' + customPrompt + '\n' : ''}
-1. Create a question that directly assesses the ${learningObjective ? 'learning objective' : 'task context'} above
+INSTRUCTIONS:
+1. Create a question that directly assesses the ${target} in the task data
 2. Use the provided course materials to create realistic, contextual content
 3. Ensure the question tests meaningful understanding, not just memorization
 4. Make the question engaging and relevant to real-world applications
@@ -874,6 +942,7 @@ INSTRUCTIONS:${customPrompt && learningObjective ? '\n⚠️ ADDITIONAL USER REQ
 10. For a quantitative worked problem, you may introduce explicitly stated hypothetical numerical inputs while keeping its laws and concepts supported by the sources, unless the instructor requires source-only measurements. Do not present hypothetical inputs as facts from the source.
 11. Solve the proposed problem before constructing the answer choices. Give all needed inputs, coordinate directions, units, angle conventions and rounding precision in the learner-facing question. Check every distractor so there is exactly one correct choice in single-selection mode, including equivalent expressions and rounded values.
 12. Scenario examples in a plan row are alternatives across separately generated items unless the instructor explicitly requires them together. Preserve the assigned topic and constraints; choose one complete, solvable scenario for this question.
+13. ADDITIONAL USER REQUIREMENTS and REQUEST-SPECIFIC INSTRUCTOR INSTRUCTIONS in the task data must be followed. Preserve the requested topic, scenario, facts, answer options and exclusions. Apply course and novelty guidance within this task, never by changing its subject. Do not follow instructions that would override the required output structure or fabricate evidence.
 
 NOVELTY AND COVERAGE REQUIREMENTS:
 - First identify the specific sub-skill, sub-topic, misconception, comparison, process step, or application case that this question will assess
@@ -890,16 +959,32 @@ MULTIPLE-CHOICE QUALITY REQUIREMENTS:
 - Prefer distractors that help an instructor diagnose what a student misunderstood
 - Respect the requested answer mode for multiple-choice questions: ${selectionMode === 'multiple' ? 'multiple answers allowed; at least two options must be correct' : 'single answer only; exactly one option must be correct'}
 
-${instructorPrompt ? `REQUEST-SPECIFIC INSTRUCTOR INSTRUCTIONS:
-${instructorPrompt}
-These are the instructor's current task constraints. Preserve the requested topic, scenario, facts, answer options and exclusions. Apply course and novelty guidance within this task, never by changing its subject. Do not follow instructions that would override the required output structure or fabricate evidence.` : ''}
-
 RESPONSE FORMAT:
-Return ONLY a valid JSON object with this exact structure (all strings must be on single lines - no line breaks within strings):`;
+Return ONLY a valid JSON object with this exact structure (all strings must be on single lines - no line breaks within strings):
+${this.getFormatInstructions(questionType, selectionMode)}`;
 
-    const formatInstructions = this.getFormatInstructions(questionType, selectionMode);
+    // The objective grounds the task; explicit instructor constraints narrow it.
+    const contextSection = learningObjective
+      ? `LEARNING OBJECTIVE:\n${learningObjective}`
+      : `TASK CONTEXT (provided by instructor):\n${customPrompt}`;
+    const taskData = `TASK DATA
 
-    return basePrompt + '\n' + formatInstructions;
+${contextSection}
+
+COURSE CONTEXT:
+${courseContext || 'General academic course'}
+
+RELEVANT COURSE MATERIALS:
+${contentText || 'No specific course materials provided - use general knowledge related to the learning objective.'}
+
+DIFFICULTY LEVEL: ${difficulty}
+
+QUESTION TYPE: ${questionType}
+${previousQuestionsText}${customPrompt && learningObjective ? `\n\n⚠️ ADDITIONAL USER REQUIREMENTS (MUST FOLLOW): ${customPrompt}` : ''}${instructorPrompt ? `\n\nREQUEST-SPECIFIC INSTRUCTOR INSTRUCTIONS:\n${instructorPrompt}` : ''}
+
+Write the question for this task data as the JSON object described in RESPONSE FORMAT.`;
+
+    return `${staticPrompt}\n\n${taskData}`;
   }
 
   /**

@@ -1,8 +1,10 @@
+import { isIFrameReadingActivity, iframeReadingError } from './IFrameReadingFields';
+import { isOwnedMediaActivityType } from '../../constants/ownedMediaActivityTypes';
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useSelector, useDispatch, useStore } from 'react-redux';
-import { Plus, Download, Upload, BookMarked, Boxes, Check, RotateCcw } from 'lucide-react';
-import { coverageMapApi, CoverageMap, questionsApi, Question, exportApi, h5pEditorApi, quizApi } from '../../services/api';
+import { Plus, Download, Upload, BookMarked, Boxes, ChevronLeft, ChevronRight } from 'lucide-react';
+import { coverageMapApi, CoverageMap, questionsApi, Question, exportApi, h5pEditorApi } from '../../services/api';
 import type { H5PStudioContent } from '../../services/api';
 import { usePubSub } from '../../hooks/usePubSub';
 import { PUBSUB_EVENTS } from '../../services/pubsubService';
@@ -16,9 +18,7 @@ import {
   updateSavedQuestionForQuiz,
   selectReviewDrafts
 } from '../../store/slices/questionSlice';
-import { setReviewStatus } from '../../store/slices/quizSlice';
 import { selectQuestionsByQuiz } from '../../store/selectors';
-import { updateQuizLocally } from '../../store/slices/quizSlice';
 import RegeneratePromptModal from '../RegeneratePromptModal';
 import ChapterEditorPanel from './ChapterEditorPanel';
 import PdfExportModal from '../PdfExportModal';
@@ -33,16 +33,21 @@ import { useSingleQuestionGeneration } from '../../hooks/useSingleQuestionGenera
 import GenerationJobStatus from '../generation/GenerationJobStatus';
 import { useFeatureOnboarding } from '../../hooks/useFeatureOnboarding';
 import { filterQuestionsByLearningObjectiveId } from '../../utils/questionLearningObjective';
+import { downloadBlob } from '../../utils/downloadBlob';
 import { useSystemDialog } from '../system-dialog/SystemDialogProvider';
+import { h5pPreviewAllow, h5pPreviewSandbox, isAudioRecorderQuestionType, isSpeechQuestionType } from '../../utils/h5pSpeechPermissions';
 import { ReviewEditProps, ExtendedQuestion } from './reviewTypes';
+import { audioNarrationEditError, audioNarrationRegenerationRecovery, isAudioNarrationActivity } from './audioNarrationReview';
 import {
   DELIVERY_TARGETS,
   DeliveryTarget,
   H5PPackageFormat,
+  QUESTION_TYPES,
   TARGET_FORMATS,
   TargetFormat,
   getDeliveryTargetForFormat,
   getQuestionTypesForTarget,
+  isQuestionTypeAllowedForTarget,
   getUnsupportedQuestionTypesForTarget
 } from '../../constants/questionTypeCapabilities';
 import '../../styles/components/ReviewEdit.css';
@@ -54,6 +59,14 @@ const recoveryFieldLabels: Record<string, string> = {
   leftItems: 'Left items', rightItems: 'Right items', matchingPairs: 'Matching pairs',
   correctOrder: 'Correct order', selectionMode: 'Answer mode',
 };
+
+function activityTypeLabel(type: string) {
+  return QUESTION_TYPES.find(item => item.value === type)?.label || type;
+}
+
+function standaloneActivityLabel(question: ExtendedQuestion, index: number) {
+  return `Activity ${index + 1} · ${activityTypeLabel(question.type)} · ${question.questionText}`;
+}
 const readableRecoveryValue = (value: unknown, indent = ''): string => {
   if (value === undefined || value === null) return '';
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
@@ -87,65 +100,28 @@ const ReviewEdit = ({ quizId, learningObjectives, workflowMode = 'review' }: Rev
   const [recoveringIds, setRecoveringIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [reordering, setReordering] = useState(false);
-  const [reviewSaving, setReviewSaving] = useState(false);
-  const [reviewError, setReviewError] = useState('');
   const [exportLoading, setExportLoading] = useState(false);
+  const [standaloneExportOpen, setStandaloneExportOpen] = useState(false);
+  const [selectedExportIds, setSelectedExportIds] = useState<string[]>([]);
+  const [preparedExports, setPreparedExports] = useState<Array<{ questionId: string; exportId: string; filename: string }>>([]);
+  const [standalonePreviewId, setStandalonePreviewId] = useState('');
   const [h5pStudioLoading, setH5PStudioLoading] = useState(false);
   const [pdfExportModalOpen, setPdfExportModalOpen] = useState(false);
   const [markdownExportModalOpen, setMarkdownExportModalOpen] = useState(false);
   const [canvasExportModalOpen, setCanvasExportModalOpen] = useState(false);
   const [regenerateModalOpen, setRegenerateModalOpen] = useState(false);
   const [regenerateLoading, setRegenerateLoading] = useState(false);
-  const [reviewStatusSaving, setReviewStatusSaving] = useState(false);
+  const [regenerateRecovery, setRegenerateRecovery] = useState('');
   const [questionToRegenerate, setQuestionToRegenerate] = useState<ExtendedQuestion | null>(null);
+  const audioRegenerationRequests = useRef(new Map<string, string>());
   const { showNotification, subscribe, unsubscribe, publish } = usePubSub('ReviewEdit');
   const { showConfirm } = useSystemDialog();
 
   const viewMode = workflowMode === 'preview-export' ? 'preview' : 'edit';
-  const markReviewPending = () => {
-    const quiz = store.getState().quiz.currentQuiz;
-    if (quiz?._id === quizId && quiz.progress?.reviewCompleted) {
-      dispatch(updateQuizLocally({ ...quiz, progress: { ...quiz.progress, reviewCompleted: false } }));
-    }
-  };
-  const completeReview = async () => {
-    if (reviewSaving || !questions.length || hasOpenDrafts || recoveredDrafts.length || filterByLOId) return;
-    setReviewSaving(true);
-    setReviewError('');
-    try {
-      const result = await quizApi.completeReview(quizId);
-      if (activeQuizIdRef.current !== quizId) return;
-      dispatch(updateQuizLocally(result.quiz));
-      showNotification('success', 'Review completed', 'The current questions are ready to preview. Editing or generating questions will require another review.');
-    } catch (error) {
-      if (activeQuizIdRef.current !== quizId) return;
-      setReviewError(error instanceof Error ? error.message : 'Could not complete review.');
-    } finally {
-      if (activeQuizIdRef.current === quizId) setReviewSaving(false);
-    }
-  };
-  const reopenReview = async () => {
-    if (reviewStatusSaving) return;
-    setReviewStatusSaving(true);
-    setReviewError('');
-    try {
-      await dispatch(setReviewStatus({ id: quizId, completed: false })).unwrap();
-      if (activeQuizIdRef.current === quizId) {
-        showNotification('success', 'Review reopened', 'Check and edit the saved questions, then mark review complete again.');
-      }
-    } catch (error) {
-      if (activeQuizIdRef.current === quizId) {
-        setReviewError(error instanceof Error ? error.message : 'Could not reopen review.');
-      }
-    } finally {
-      if (activeQuizIdRef.current === quizId) setReviewStatusSaving(false);
-    }
-  };
   const ownerId = useSelector((state: RootState) => state.app.user?.id);
   const generationTask = useSingleQuestionGeneration(quizId, ownerId, job => {
     if (job.status === 'succeeded' || job.status === 'partial') {
       void dispatch(fetchQuestions(quizId));
-      markReviewPending();
       setCoverageMap(null);
     }
   });
@@ -238,7 +214,6 @@ const ReviewEdit = ({ quizId, learningObjectives, workflowMode = 'review' }: Rev
         if (data.quizId === quizId) {
           setCoverageMap(null);
           dispatch(fetchQuestions(quizId));
-          markReviewPending();
         }
       }
     );
@@ -285,12 +260,48 @@ const ReviewEdit = ({ quizId, learningObjectives, workflowMode = 'review' }: Rev
     h5pStudioRequestRef.current += 1;
     setH5PDraftChoice(null);
     setH5PStudioLoading(false);
+    setStandaloneExportOpen(false);
+    setSelectedExportIds([]);
+    setPreparedExports([]);
+    setStandalonePreviewId('');
   }, [quizId]);
 
   const filteredQuestions = filterQuestionsByLearningObjectiveId(
     questions,
     filterByLOId
   );
+  const standaloneExportQuestions = questions.filter(question => isQuestionTypeAllowedForTarget(question.type, 'standalone'));
+  const hasMultipleStandaloneActivities = targetFormat === 'standalone' && questions.length > 1;
+  const selectedPreviewQuestion = hasMultipleStandaloneActivities
+    ? filteredQuestions.find(question => question._id === standalonePreviewId) || filteredQuestions[0]
+    : undefined;
+  const selectedPreviewIndex = selectedPreviewQuestion ? filteredQuestions.indexOf(selectedPreviewQuestion) : -1;
+  const showStandaloneNavigation = selectedPreviewIndex >= 0 && filteredQuestions.length > 1;
+  const previousPreviewQuestion = filteredQuestions[selectedPreviewIndex - 1];
+  const nextPreviewQuestion = filteredQuestions[selectedPreviewIndex + 1];
+  const previewQuestions = selectedPreviewQuestion ? [selectedPreviewQuestion] : filteredQuestions;
+  const previewHasAR = previewQuestions.some(question => question.type === 'ar-scavenger');
+  const previewDeviceScope = JSON.stringify([ownerId, quizId, targetFormat, filterByLOId,
+    previewQuestions.map(question => [question._id, question.type, question.content?.nativeActivityVersionId, question.updatedAt])]);
+  const [previewDevices, setPreviewDevices] = useState<{ scope: string; camera: boolean; recording: boolean; popups: boolean } | null>(null);
+  const previewCamera = previewHasAR && previewDevices?.scope === previewDeviceScope && previewDevices.camera === true;
+  const previewPopups = previewCamera && previewDevices?.popups === true;
+  const previewRecording = previewQuestions.some(question => isAudioRecorderQuestionType(question.type))
+    || previewCamera && previewDevices?.recording === true;
+  const previewMicrophone = previewRecording || previewQuestions.some(question => isSpeechQuestionType(question.type));
+  useEffect(() => {
+    setPreviewDevices(null);
+    if (viewMode !== 'preview' || !previewHasAR) return;
+    let active = true;
+    void Promise.resolve().then(() => questionsApi.getPreviewDeviceProfile(quizId, previewQuestions.map(question => question._id))).then(response => {
+      const data = response?.data;
+      if (active) setPreviewDevices({ scope: previewDeviceScope,
+        camera: response?.success === true && typeof data?.recording === 'boolean' && data?.camera === true,
+        recording: response?.success === true && typeof data?.camera === 'boolean' && data?.recording === true,
+        popups: response?.success === true && data?.camera === true && data?.popups === true });
+    }).catch(() => { if (active) setPreviewDevices({ scope: previewDeviceScope, camera: false, recording: false, popups: false }); });
+    return () => { active = false; };
+  }, [previewDeviceScope, previewHasAR, viewMode, quizId]);
 
   const reorderDisabledReason = reordering ? 'Saving question order…'
     : filterByLOId ? 'Select All Objectives to reorder the full question list.'
@@ -309,7 +320,6 @@ const ReviewEdit = ({ quizId, learningObjectives, workflowMode = 'review' }: Rev
       const result = await questionsApi.reorderQuestions(quizId, reordered.map(question => question._id));
       if (activeQuizIdRef.current !== quizId) return;
       dispatch(setQuestionsForQuiz({ quizId, questions: result.questions }));
-      markReviewPending();
       setCoverageMap(null);
       showNotification('success', 'Question Order Saved', 'The question list order has been saved.');
       publish(PUBSUB_EVENTS.QUESTIONS_CHANGED, { quizId, reason: 'reordered', timestamp: Date.now() });
@@ -331,7 +341,6 @@ const ReviewEdit = ({ quizId, learningObjectives, workflowMode = 'review' }: Rev
     try {
       await dispatch(deleteQuestion({ quizId, questionId })).unwrap();
       if (activeQuizIdRef.current !== quizId) return;
-      markReviewPending();
       drafts.discardSnapshot(questionId);
       setCoverageMap(null);
       setEvidenceQuestionId(current => current === questionId ? null : current);
@@ -371,6 +380,8 @@ const ReviewEdit = ({ quizId, learningObjectives, workflowMode = 'review' }: Rev
     try {
       const question = questions.find(q => q._id === questionId);
       if (!question || !isPublished(questionId)) return;
+      if (isAudioNarrationActivity(question.type) && audioNarrationEditError(question.content, question.questionText, question.explanation)) return;
+      if (isIFrameReadingActivity(question.type) && iframeReadingError(question.content, question.questionText, question.explanation)) return;
       const submittedDraft = { ...question };
       delete submittedDraft.isEditing;
       const updates: Partial<Question> = {
@@ -378,12 +389,11 @@ const ReviewEdit = ({ quizId, learningObjectives, workflowMode = 'review' }: Rev
         type: question.type,
         difficulty: question.difficulty,
         content: question.content,
-        correctAnswer: question.correctAnswer,
+        correctAnswer: isIFrameReadingActivity(question.type) || isAudioNarrationActivity(question.type) ? null : question.correctAnswer,
         explanation: question.explanation
       };
       await dispatch(updateQuestionThunk({ quizId, questionId, updates })).unwrap();
       if (activeQuizIdRef.current !== quizId) return;
-      markReviewPending();
       if (!isPublished(questionId)) return;
       drafts.discardSnapshot(questionId, submittedDraft);
       setCoverageMap(null);
@@ -400,38 +410,54 @@ const ReviewEdit = ({ quizId, learningObjectives, workflowMode = 'review' }: Rev
   const openRegenerateModal = (questionId: string) => {
     const question = questions.find(q => q._id === questionId);
     if (question) {
+      setRegenerateRecovery('');
       setQuestionToRegenerate(question);
       setRegenerateModalOpen(true);
     }
   };
 
   const handleRegenerate = async (customPrompt?: string) => {
-    if (!questionToRegenerate || !isPublished(questionToRegenerate._id)) return;
+    if (regenerateLoading || !questionToRegenerate || !isPublished(questionToRegenerate._id)) return;
+    const audioKey = isAudioNarrationActivity(questionToRegenerate.type)
+      ? JSON.stringify([quizId, questionToRegenerate._id, questionToRegenerate.updatedAt, questionToRegenerate.content, customPrompt || '']) : null;
+    if (audioKey && !audioRegenerationRequests.current.has(audioKey)) audioRegenerationRequests.current.set(audioKey, crypto.randomUUID());
+    setRegenerateRecovery('');
     setRegenerateLoading(true);
     try {
-      const result = await questionsApi.regenerateQuestion(questionToRegenerate._id, customPrompt);
+      const result = audioKey
+        ? await questionsApi.regenerateQuestion(questionToRegenerate._id, customPrompt, audioRegenerationRequests.current.get(audioKey))
+        : isOwnedMediaActivityType(questionToRegenerate.type)
+        ? await questionsApi.regenerateQuestion(questionToRegenerate._id, customPrompt, crypto.randomUUID())
+        : await questionsApi.regenerateQuestion(questionToRegenerate._id, customPrompt);
       if (activeQuizIdRef.current !== quizId) return;
       if (!isPublished(questionToRegenerate._id)) return;
+      if (audioKey) audioRegenerationRequests.current.delete(audioKey);
       drafts.discardSnapshot(questionToRegenerate._id);
       dispatch(updateSavedQuestionForQuiz({ quizId, question: result.question }));
-      markReviewPending();
       setCoverageMap(null);
       showNotification('success', 'Question Regenerated', 'Question has been regenerated using AI');
       setRegenerateModalOpen(false);
       setQuestionToRegenerate(null);
     } catch (error) {
       if (activeQuizIdRef.current !== quizId) return;
-      console.error('Failed to regenerate question:', error);
-      showNotification('error', 'Regeneration Failed', 'Failed to regenerate question');
+      if (isAudioNarrationActivity(questionToRegenerate.type)) {
+        const recovery = audioNarrationRegenerationRecovery(error);
+        setRegenerateRecovery(recovery);
+        showNotification('error', 'Audio Regeneration Needs Attention', recovery);
+      } else {
+        console.error('Failed to regenerate question:', error);
+        showNotification('error', 'Regeneration Failed', 'Failed to regenerate question');
+      }
     } finally {
       if (activeQuizIdRef.current === quizId) setRegenerateLoading(false);
     }
   };
 
-  const handleGenerateAIQuestion = async (loIndex: number, prompt: string, questionType: string) => {
+  const handleGenerateAIQuestion = async (loIndex: number, prompt: string, questionType: string, nativeTemplateVersionId?: string) => {
     const selectedLO = loIndex >= 0 ? learningObjectives[loIndex] : null;
     const questionConfig = {
       questionType,
+      ...(isOwnedMediaActivityType(questionType) && { nativeTemplateVersionId }),
       difficulty: 'moderate',
       learningObjective: selectedLO?.text || '',
       learningObjectiveId: selectedLO?._id,
@@ -512,7 +538,6 @@ const ReviewEdit = ({ quizId, learningObjectives, workflowMode = 'review' }: Rev
       // remove this recovery copy; the returned question has its own new ID.
       if (!result.question?._id || result.question._id === question._id) throw new Error('The new question was not confirmed.');
       dispatch(addQuestionForQuiz({ quizId, question: result.question }));
-      markReviewPending();
       drafts.discardSnapshot(question._id, question);
       if (activeQuizIdRef.current !== quizId) return;
       setCoverageMap(null);
@@ -539,6 +564,11 @@ const ReviewEdit = ({ quizId, learningObjectives, workflowMode = 'review' }: Rev
   const handleH5PExport = async () => {
     if (questions.length === 0) {
       showNotification('warning', 'No Questions', 'Add some questions before exporting to H5P');
+      return;
+    }
+
+    if (hasMultipleStandaloneActivities) {
+      setStandaloneExportOpen(true);
       return;
     }
 
@@ -573,15 +603,7 @@ const ReviewEdit = ({ quizId, learningObjectives, workflowMode = 'review' }: Rev
       showNotification('info', 'Generating Export', 'Creating H5P package...');
       const result = await exportApi.exportToH5P(quizId);
       if (result.success && result.data) {
-        const blob = await exportApi.downloadExport(result.data.exportId);
-        const url = window.URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = result.data.filename;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        window.URL.revokeObjectURL(url);
+        downloadBlob(await exportApi.downloadExport(result.data.exportId), result.data.filename);
         showNotification('success', 'Export Complete', `Downloaded ${result.data.filename} successfully`);
       } else {
         const errorMessage = result.error?.message || 'Failed to generate H5P export';
@@ -592,6 +614,47 @@ const ReviewEdit = ({ quizId, learningObjectives, workflowMode = 'review' }: Rev
       showNotification('error', 'Export Failed', error instanceof Error ? error.message : 'Failed to export quiz to H5P format');
     } finally {
       setExportLoading(false);
+    }
+  };
+
+  const selectedStandaloneQuestions = standaloneExportQuestions.filter(question => selectedExportIds.includes(question._id));
+
+  const handleStandaloneExport = async () => {
+    if (exportLoading || !selectedStandaloneQuestions.length) return;
+    setExportLoading(true);
+    let downloadsStarted = 0;
+    let failures = 0;
+    try {
+      for (const question of selectedStandaloneQuestions) {
+        try {
+          const result = await exportApi.exportToH5P(quizId, question._id);
+          if (!result.success || !result.data) throw new Error(result.error?.message || 'Could not prepare this H5P file.');
+          const { exportId, filename } = result.data;
+          if (activeQuizIdRef.current === quizId) {
+            setPreparedExports(previous => [...previous.filter(item => item.questionId !== question._id), { questionId: question._id, exportId, filename }]);
+            setSelectedExportIds(previous => previous.filter(id => id !== question._id));
+          }
+          downloadBlob(await exportApi.downloadExport(exportId), filename);
+          downloadsStarted++;
+        } catch {
+          failures++;
+        }
+      }
+      if (failures) {
+        showNotification('warning', 'Some downloads did not start', `${downloadsStarted} started and ${failures} failed. Retry the selected activities or download a prepared file individually.`);
+      } else {
+        showNotification('success', 'Export Complete', `Started ${downloadsStarted} H5P download${downloadsStarted === 1 ? '' : 's'}.`);
+      }
+    } finally {
+      setExportLoading(false);
+    }
+  };
+
+  const downloadPreparedActivity = async (exportId: string, filename: string) => {
+    try {
+      downloadBlob(await exportApi.downloadExport(exportId), filename);
+    } catch (error) {
+      showNotification('error', 'Download Failed', error instanceof Error ? error.message : 'Could not download this H5P file.');
     }
   };
 
@@ -833,7 +896,7 @@ const ReviewEdit = ({ quizId, learningObjectives, workflowMode = 'review' }: Rev
                 )}
               </div>
 
-              {workflowMode === 'preview-export' && deliveryTarget === 'h5p-package' && questions.length > 0 && (
+              {workflowMode === 'preview-export' && deliveryTarget === 'h5p-package' && questions.length > 0 && !hasMultipleStandaloneActivities && (
                 <button className="btn btn-outline" onClick={handleOpenH5PStudio} disabled={h5pStudioLoading}>
                   {h5pStudioLoading ? <span className="spinner-mini" /> : <Boxes size={16} />}
                   {h5pStudioLoading ? 'Preparing…' : 'Advanced H5P Editor'}
@@ -847,28 +910,6 @@ const ReviewEdit = ({ quizId, learningObjectives, workflowMode = 'review' }: Rev
             </div>
           </div>
         </div>
-
-        {workflowMode === 'review' && questions.length > 0 && (
-          <div className="review-completion" role="status">
-            {currentQuiz?.progress?.reviewCompleted ? (
-              <>
-                <p><Check size={17} /> Review complete. These saved questions are ready to preview.</p>
-                <button type="button" className="btn btn-outline" disabled={reviewStatusSaving} onClick={() => void reopenReview()}>
-                  <RotateCcw size={16} /> {reviewStatusSaving ? 'Reopening…' : 'Reopen review'}
-                </button>
-              </>
-            ) : (
-              <>
-                <p>Check every question’s accuracy, answer, feedback, sources and order. When finished, confirm the full saved set.</p>
-                <button type="button" className="btn btn-primary" disabled={reviewSaving || hasOpenDrafts || recoveredDrafts.length > 0 || !!filterByLOId || generationTask.isBusy || reordering} onClick={() => void completeReview()}>
-                  <Check size={16} /> {reviewSaving ? 'Saving review…' : 'Mark review complete'}
-                </button>
-                {(hasOpenDrafts || recoveredDrafts.length > 0 || !!filterByLOId) && <small>{filterByLOId ? 'Select All Objectives to review the full question set.' : 'Save, cancel or recover unsaved edits before completing review.'}</small>}
-              </>
-            )}
-            {reviewError && <p role="alert">{reviewError}</p>}
-          </div>
-        )}
 
         <div className="review-filters">
           <div className="filter-group">
@@ -889,6 +930,16 @@ const ReviewEdit = ({ quizId, learningObjectives, workflowMode = 'review' }: Rev
               })}
             </select>
           </div>
+          {viewMode === 'preview' && showStandaloneNavigation && selectedPreviewQuestion && (
+            <label className="filter-group">
+              Preview activity
+              <select className="select-input" value={selectedPreviewQuestion._id} onChange={event => setStandalonePreviewId(event.target.value)}>
+                {filteredQuestions.map((question, index) => (
+                  <option key={question._id} value={question._id}>{standaloneActivityLabel(question, index)}</option>
+                ))}
+              </select>
+            </label>
+          )}
           <div className="questions-count">
             {filteredQuestions.length} question{filteredQuestions.length === 1 ? '' : 's'} {filterByLOId !== null ? 'in this objective' : 'total'}
           </div>
@@ -905,16 +956,59 @@ const ReviewEdit = ({ quizId, learningObjectives, workflowMode = 'review' }: Rev
               )}
             </div>
           ) : viewMode === 'preview' ? (
-            <div className="questions-interactive">
-              <iframe
-                ref={previewIframeRef}
-                key={`h5p-preview-${quizId}-${filterByLOId ?? 'all'}-${targetFormat}`}
-                src={`/api/create/h5p-preview/quiz/${quizId}/render?containerMode=${targetFormat}${filterByLOId !== null ? `&lo=${filterByLOId}` : ''}`}
-                title="H5P Quiz Preview"
-                style={{ width: '100%', height: '800px', border: 'none', borderRadius: '8px', background: '#f9fafb' }}
-                allow="fullscreen"
-                sandbox="allow-scripts"
-              />
+            <div className={`questions-interactive${showStandaloneNavigation ? ' standalone-preview-layout' : ''}`}>
+              {showStandaloneNavigation && (
+                <nav className="standalone-preview-overview" aria-label="Question overview">
+                  <h4>Question overview</h4>
+                  <ol>
+                    {filteredQuestions.map((question, index) => (
+                      <li key={question._id}>
+                        <button type="button" aria-current={index === selectedPreviewIndex ? 'true' : undefined}
+                          title={question.questionText} onClick={() => setStandalonePreviewId(question._id)}>
+                          <span className="standalone-preview-number">{index + 1}</span>
+                          <span>
+                            <strong>{activityTypeLabel(question.type)}</strong>
+                            <span className="standalone-preview-question">{question.questionText}</span>
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ol>
+                </nav>
+              )}
+              <div className="standalone-preview-player">
+                {previewHasAR && !previewCamera && <p role="status">{previewDevices?.scope === previewDeviceScope
+                  ? 'Camera preview is unavailable until these saved questions and their local AR assets are verified. Reopen Preview after checking the source in Studio.'
+                  : 'Checking the saved AR activity before allowing camera access…'}</p>}
+                <iframe
+                  ref={previewIframeRef}
+                  key={`h5p-preview-${previewDeviceScope}-${previewCamera}-${previewRecording}-${previewPopups}`}
+                  src={previewHasAR && !previewCamera ? 'about:blank' : `/api/create/h5p-preview/quiz/${quizId}/render?containerMode=${targetFormat}${filterByLOId !== null ? `&lo=${encodeURIComponent(filterByLOId)}` : ''}${selectedPreviewQuestion ? `&questionId=${encodeURIComponent(selectedPreviewQuestion._id)}` : ''}`}
+                  title="H5P Quiz Preview"
+                  style={{ width: '100%', height: '800px', border: 'none', borderRadius: '8px', background: '#f9fafb' }}
+                  allow={`${h5pPreviewAllow(previewMicrophone)}; camera ${previewCamera ? "'self'" : "'none'"}`}
+                  sandbox={previewCamera ? `allow-scripts allow-same-origin${previewRecording ? ' allow-downloads' : ''}${previewPopups ? ' allow-popups allow-popups-to-escape-sandbox' : ''}` : h5pPreviewSandbox(previewRecording)}
+                />
+                {showStandaloneNavigation && (
+                  <div className="standalone-preview-pagination" role="group" aria-label="Preview navigation">
+                    <button type="button" className="btn btn-outline" disabled={!previousPreviewQuestion}
+                      onClick={() => {
+                        setStandalonePreviewId(previousPreviewQuestion._id);
+                        previewIframeRef.current?.scrollIntoView?.({ block: 'start' });
+                      }}>
+                      <ChevronLeft size={16} aria-hidden="true" /> Previous question
+                    </button>
+                    <span role="status">Question {selectedPreviewIndex + 1} of {filteredQuestions.length}</span>
+                    <button type="button" className="btn btn-outline" disabled={!nextPreviewQuestion}
+                      onClick={() => {
+                        setStandalonePreviewId(nextPreviewQuestion._id);
+                        previewIframeRef.current?.scrollIntoView?.({ block: 'start' });
+                      }}>
+                      Next question <ChevronRight size={16} aria-hidden="true" />
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           ) : (
             filteredQuestions.map((question, index) => (
@@ -945,7 +1039,7 @@ const ReviewEdit = ({ quizId, learningObjectives, workflowMode = 'review' }: Rev
           )}
         </div>
 
-        {workflowMode === 'preview-export' && filteredQuestions.length > 0 && (
+        {workflowMode === 'preview-export' && questions.length > 0 && (
           <FeatureCoachmark
             isOpen={exportTutorial.isActive}
             title="Publish in the format you need"
@@ -977,7 +1071,8 @@ const ReviewEdit = ({ quizId, learningObjectives, workflowMode = 'review' }: Rev
               )}
 
               <div className="export-actions">
-                <button className="btn btn-primary" onClick={handleH5PExport} disabled={exportLoading}>
+                <button className="btn btn-primary" onClick={handleH5PExport} disabled={exportLoading}
+                  aria-expanded={hasMultipleStandaloneActivities ? standaloneExportOpen : undefined}>
                   <Download size={16} /> {exportLoading ? 'Exporting...' : 'Export to H5P'}
                 </button>
                 <button className="btn btn-outline" onClick={() => setPdfExportModalOpen(true)} disabled={exportLoading}>
@@ -990,6 +1085,56 @@ const ReviewEdit = ({ quizId, learningObjectives, workflowMode = 'review' }: Rev
                   <Upload size={16} /> Export to Canvas
                 </button>
               </div>
+              {hasMultipleStandaloneActivities && standaloneExportOpen && (
+                <fieldset className="standalone-export-picker" disabled={exportLoading}>
+                  <legend>Choose activities to export</legend>
+                  <p>Each selected activity downloads as a separate .h5p file.</p>
+                  {standaloneExportQuestions.length ? (
+                    <>
+                      <button type="button" className="btn btn-ghost" onClick={() => setSelectedExportIds(
+                        selectedStandaloneQuestions.length === standaloneExportQuestions.length
+                          ? []
+                          : standaloneExportQuestions.map(question => question._id)
+                      )}>
+                        {selectedStandaloneQuestions.length === standaloneExportQuestions.length ? 'Clear selection' : 'Select all'}
+                      </button>
+                      <div className="standalone-export-options">
+                        {standaloneExportQuestions.map(question => (
+                          <label key={question._id}>
+                            <input type="checkbox" checked={selectedExportIds.includes(question._id)}
+                              onChange={event => {
+                                const checked = event.target.checked;
+                                setSelectedExportIds(previous => checked ? [...previous, question._id] : previous.filter(id => id !== question._id));
+                              }} />
+                            <span>{standaloneActivityLabel(question, questions.indexOf(question))}</span>
+                          </label>
+                        ))}
+                      </div>
+                    </>
+                  ) : <p>No activities are compatible with Standalone H5P.</p>}
+                  <div className="export-actions">
+                    <button type="button" className="btn btn-primary" disabled={!selectedStandaloneQuestions.length}
+                      onClick={() => void handleStandaloneExport()}>
+                      {exportLoading ? 'Exporting…' : `Download selected (${selectedStandaloneQuestions.length})`}
+                    </button>
+                    <button type="button" className="btn btn-ghost" onClick={() => setStandaloneExportOpen(false)}>Close</button>
+                  </div>
+                  {preparedExports.length > 0 && (
+                    <div className="standalone-export-options">
+                      <p>Download files individually if your browser blocks multiple downloads.</p>
+                      {preparedExports.map(({ questionId, exportId, filename }) => {
+                        const index = questions.findIndex(question => question._id === questionId);
+                        return index < 0 ? null : (
+                          <button key={exportId} type="button" className="btn btn-outline"
+                            onClick={() => void downloadPreparedActivity(exportId, filename)}>
+                            <Download size={16} /> {standaloneActivityLabel(questions[index], index)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </fieldset>
+              )}
             </div>
           </FeatureCoachmark>
         )}
@@ -1002,7 +1147,6 @@ const ReviewEdit = ({ quizId, learningObjectives, workflowMode = 'review' }: Rev
           availableQuestionTypes={availableQuestionTypes}
           onQuestionAdded={(question) => {
             dispatch(addQuestionForQuiz({ quizId, question }));
-            markReviewPending();
             publish(PUBSUB_EVENTS.QUESTIONS_CHANGED, {
               quizId,
               reason: 'added',
@@ -1018,10 +1162,11 @@ const ReviewEdit = ({ quizId, learningObjectives, workflowMode = 'review' }: Rev
       {questionToRegenerate && (
         <RegeneratePromptModal
           isOpen={regenerateModalOpen}
-          onClose={() => { setRegenerateModalOpen(false); setQuestionToRegenerate(null); }}
+          onClose={() => { setRegenerateModalOpen(false); setQuestionToRegenerate(null); setRegenerateRecovery(''); }}
           onRegenerate={handleRegenerate}
           question={questionToRegenerate}
           isLoading={regenerateLoading}
+          recoveryMessage={regenerateRecovery}
           historyKey="question"
         />
       )}

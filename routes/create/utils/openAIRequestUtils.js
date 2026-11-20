@@ -65,6 +65,13 @@ export function extractBalancedJson(value = '') {
   return '';
 }
 
+// Split a prompt at a caller-marked boundary: the stable rules before it are
+// sent as a separate instructions block that providers can cache.
+export function splitCacheablePrompt(prompt, marker) {
+  const index = marker && typeof prompt === 'string' ? prompt.indexOf(marker) : -1;
+  return index > 0 ? { instructions: prompt.slice(0, index).trimEnd(), prompt: prompt.slice(index) } : { instructions: '', prompt };
+}
+
 export function buildOpenAIStreamingRequest({
   model,
   prompt,
@@ -73,17 +80,32 @@ export function buildOpenAIStreamingRequest({
   useResponsesApi,
   reasoningEffort = null,
   jsonMode = false,
-  jsonSchema = null
+  jsonSchema = null,
+  instructions = '',
+  promptCacheKey = null,
+  tools = null,
+  toolChoice = null,
+  officialEndpoint = false
 }) {
-  const format = jsonSchema
+  // Function tools replace a JSON text protocol; they cannot be combined with
+  // a forced JSON text format in the same request.
+  const hasTools = Array.isArray(tools) && tools.length > 0;
+  const format = hasTools ? null : jsonSchema
     ? { type: 'json_schema', name: jsonSchema.name, schema: jsonSchema.schema, strict: true }
     : (jsonMode ? { type: 'json_object' } : null);
+  // Stable instructions first and a stage cache key let the provider reuse the
+  // repeated prefix across calls (prompt caching) instead of rebilling it.
+  const cacheKey = promptCacheKey && officialEndpoint ? { prompt_cache_key: String(promptCacheKey).slice(0, 64) } : {};
   if (useResponsesApi) {
     return {
       model,
+      ...(instructions ? { instructions } : {}),
       input: prompt,
       max_output_tokens: maxTokens,
       stream: true,
+      ...cacheKey,
+      ...(hasTools ? { tools: tools.map(tool => ({ type: 'function', name: tool.name, description: tool.description, parameters: tool.parameters, strict: false })),
+        tool_choice: toolChoice || 'required', parallel_tool_calls: false } : {}),
       ...(format ? { text: { format } } : {}),
       ...(reasoningEffort ? { reasoning: { effort: reasoningEffort } } : {})
     };
@@ -91,10 +113,13 @@ export function buildOpenAIStreamingRequest({
 
   return {
     model,
-    messages: [{ role: 'user', content: prompt }],
+    messages: [...(instructions ? [{ role: 'system', content: instructions }] : []), { role: 'user', content: prompt }],
     max_completion_tokens: maxTokens,
     stream: true,
     stream_options: { include_usage: true },
+    ...cacheKey,
+    ...(hasTools ? { tools: tools.map(tool => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: tool.parameters } })),
+      tool_choice: toolChoice || 'required', parallel_tool_calls: false } : {}),
     ...(format ? { response_format: jsonSchema
       ? { type: 'json_schema', json_schema: { name: jsonSchema.name, schema: jsonSchema.schema, strict: true } }
       : format } : {}),

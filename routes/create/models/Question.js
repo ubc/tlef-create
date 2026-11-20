@@ -3,6 +3,17 @@ import { questionReviewSummarySchema } from './questionReviewSummarySchema.js';
 import { QUESTION_TYPES, DIFFICULTY_LEVELS, REVIEW_STATUS } from '../config/constants.js';
 import { QUESTION_TEXT_LIMITS } from '../utils/questionTextLimits.js';
 import { beginQuestionMutation } from '../services/questionPublication.js';
+import { isTextActivityQuestionType, normalizeTextActivityContent, deriveTextActivityCorrectAnswer } from '../services/textActivityQuestionStrategy.js';
+import { isPracticePresentationType, normalizePracticePresentationTask, normalizePracticePresentationExplanation } from '../services/practicePresentationContracts.js';
+import { isAudioRecorderType, normalizeAudioRecorderTask, normalizeAudioRecorderExplanation } from '../services/audioRecorderContracts.js';
+import { isTextDragDropType, normalizeTextDragDropTask, normalizeTextDragDropExplanation } from '../services/textDragDropContracts.js';
+import { isOwnedMediaActivityType, normalizeOwnedMediaActivityContent, normalizeOwnedMediaActivityTask,
+  normalizeOwnedMediaActivityExplanation } from '../services/ownedMediaActivityContracts.js';
+import { validateOwnedMediaQuestionContent } from '../services/memoryGameGuards.js';
+import { isSpeechActivityType, normalizeSpeechTask } from '../services/speechActivityContracts.js';
+import { audioNarrationQuestionGuards } from '../services/audioNarrationQuestionGuards.js';
+import { normalizeAudioNarrationContent } from '../services/audioNarrationContracts.js';
+import { IFRAME_TEXT_TYPE, normalizeIFrameTextTask, normalizeIFrameTextExplanation } from '../services/iframeTextContracts.js';
 
 const questionSchema = new mongoose.Schema({
   // Relationships
@@ -52,6 +63,14 @@ const questionSchema = new mongoose.Schema({
   
   // Flexible content structure for different question types
   content: {
+    // A reviewed image question refers to a private immutable pixel snapshot.
+    // Public JSON never includes uploaded source paths or encoded image bytes.
+    materialImage: { type: mongoose.Schema.Types.Mixed, default: undefined },
+    nativeActivityVersionId: { type: String, default: undefined },
+    // A generated Audio resource binds its canonical transcript to private
+    // immutable audio. These optional fields do not register the activity type.
+    narrationText: { type: String, default: undefined },
+    audioSynthesisReceiptId: { type: String, default: undefined },
     // For Multiple Choice & True/False
     options: [{
       text: { type: String, required: true },
@@ -70,6 +89,44 @@ const questionSchema = new mongoose.Schema({
     // For Flashcard
     front: { type: String }, // Question side
     back: { type: String },  // Answer side
+
+    // Native H5P Flashcards uses typed answers rather than Dialogcards flips.
+    cards: [{
+      _id: false,
+      question: { type: String },
+      answer: { type: String },
+      tip: { type: String }
+    }],
+
+    // Find The Words vocabulary; advanced blanks shares the cloze fields below.
+    wordList: [{ type: String }],
+    sections: [{ type: mongoose.Schema.Types.Mixed }],
+    readingText: String,
+    cuePrompt: String,
+    notesPrompt: String,
+    summaryPrompt: String,
+    properties: [String],
+    panels: [{ type: mongoose.Schema.Types.Mixed }],
+    personalities: [{ type: mongoose.Schema.Types.Mixed }],
+    personalityQuestions: [{ type: mongoose.Schema.Types.Mixed }],
+    doors: [{ type: mongoose.Schema.Types.Mixed }],
+    stages: [{ type: mongoose.Schema.Types.Mixed }],
+    slides: [{ type: mongoose.Schema.Types.Mixed }],
+    encodedText: String,
+    acceptedAnswers: [String],
+    inputLanguage: String,
+    speechQuestions: [{ type: mongoose.Schema.Types.Mixed }],
+    intro: String,
+    statementGroups: [{ type: mongoose.Schema.Types.Mixed }],
+    questionnaireItems: [{ type: mongoose.Schema.Types.Mixed }],
+    introduction: String,
+    events: [{ type: mongoose.Schema.Types.Mixed }],
+    chartType: String,
+    description: String,
+    data: [{ type: mongoose.Schema.Types.Mixed }],
+    recordingPrompt: String,
+    // Undefined avoids introducing a new empty field on all existing types.
+    dropPairs: { type: [mongoose.Schema.Types.Mixed], default: undefined },
 
     // For Guess the Answer
     solutionLabel: { type: String },
@@ -145,6 +202,10 @@ const questionSchema = new mongoose.Schema({
 
     // For Arithmetic Quiz
     quizType: { type: String },
+    arithmeticType: { type: String },
+    equationType: { type: String },
+    useFractions: { type: Boolean },
+    maxQuestions: { type: Number },
     maxNumber: { type: Number },
     numQuestions: { type: Number },
 
@@ -186,8 +247,21 @@ const questionSchema = new mongoose.Schema({
     instructorPrompt: { type: String }, // Original custom-only instructions, without system/course additions
     supportingLearningObjectives: [{ type: mongoose.Schema.Types.ObjectId, ref: 'LearningObjective' }],
     useCustomPromptOnly: { type: Boolean },
-    qualityReview: { type: String, enum: ['ai-feedback-reviewed', 'ai-semantic-reviewed'] },
+    nativeTemplateVersionId: { type: String, default: undefined },
+    audioNarrationGenerationReceiptId: { type: String, default: undefined },
+    materialImageGenerationReceiptId: { type: String, default: undefined },
+    sourceContractSignature64: { type: String, default: undefined },
+    usage: {
+      type: new mongoose.Schema(Object.fromEntries(['promptTokens', 'completionTokens', 'totalTokens', 'cachedTokens', 'cacheWriteTokens', 'reasoningTokens']
+        .map(field => [field, { type: Number, min: 0, max: Number.MAX_SAFE_INTEGER,
+          validate: { validator: value => value == null || Number.isSafeInteger(value), message: 'Token usage must be a nonnegative integer.' } }])), { _id: false }),
+      default: undefined
+    },
+    qualityReview: { type: String, enum: ['ai-feedback-reviewed', 'ai-semantic-reviewed', 'ai-review-skipped', 'ai-review-flagged'] },
     reviewSummary: { type: questionReviewSummarySchema, default: undefined },
+    // Advisory AI doubts kept with a saved draft for instructor review.
+    reviewFlags: { type: new mongoose.Schema({ reason: { type: String, maxlength: 60 },
+      issues: { type: [{ type: String, maxlength: 600 }], validate: { validator: values => values.length <= 8, message: 'At most eight review notes can be saved.' } } }, { _id: false }), default: undefined },
     sourceReferences: [{
       materialId: { type: mongoose.Schema.Types.ObjectId, ref: 'Material' },
       materialName: { type: String },
@@ -199,7 +273,9 @@ const questionSchema = new mongoose.Schema({
       excerpt: { type: String },
       relevanceScore: { type: Number },
       section: { type: String },
-      sectionId: { type: String }
+      sectionId: { type: String },
+      materialImageId: { type: String },
+      materialImageSha256: { type: String }
     }],
     subObjective: { type: String },
     focusArea: { type: String },
@@ -259,6 +335,75 @@ questionSchema.index({ quiz: 1, order: 1 });
 questionSchema.index({ learningObjective: 1 });
 questionSchema.index({ type: 1, difficulty: 1 });
 questionSchema.index({ reviewStatus: 1 });
+
+// Validate all save paths and derive the key after manual content edits, before
+// persistence can retain a stale independent correctAnswer value.
+questionSchema.pre('validate', function() {
+  if (!isTextActivityQuestionType(this.type)) return;
+  try {
+    if (this.type === IFRAME_TEXT_TYPE) {
+      this.questionText = normalizeIFrameTextTask(this.questionText);
+      this.explanation = normalizeIFrameTextExplanation(this.explanation);
+    }
+    if (isSpeechActivityType(this.type)) this.questionText = normalizeSpeechTask(this.questionText);
+    if (isPracticePresentationType(this.type)) {
+      this.questionText = normalizePracticePresentationTask(this.questionText);
+      this.explanation = normalizePracticePresentationExplanation(this.explanation);
+    }
+    if (isAudioRecorderType(this.type)) {
+      this.questionText = normalizeAudioRecorderTask(this.questionText);
+      this.explanation = normalizeAudioRecorderExplanation(this.explanation);
+    }
+    if (isTextDragDropType(this.type)) {
+      this.questionText = normalizeTextDragDropTask(this.questionText);
+      this.explanation = normalizeTextDragDropExplanation(this.explanation);
+    }
+    const content = normalizeTextActivityContent(this.type, this.toObject().content, { strict: isPracticePresentationType(this.type) && this.isNew });
+    this.content = content;
+    this.correctAnswer = deriveTextActivityCorrectAnswer(this.type, content);
+  } catch (error) {
+    this.invalidate('content', error.message);
+  }
+});
+
+questionSchema.pre('validate', async function() {
+  if (!isOwnedMediaActivityType(this.type)) return;
+  try {
+    this.questionText = normalizeOwnedMediaActivityTask(this.type, this.questionText);
+    this.explanation = normalizeOwnedMediaActivityExplanation(this.type, this.explanation);
+    this.content = await validateOwnedMediaQuestionContent(this.toObject().content, {
+      type: this.type, owner: this.createdBy, quizId: this.quiz, strict: false
+    });
+    this.correctAnswer = null;
+  } catch (error) { this.invalidate('content', error.message); }
+});
+
+questionSchema.pre('validate', async function() {
+  if (this.type !== 'audio') return;
+  try {
+    this.content = await audioNarrationQuestionGuards.validate({ content: this.toObject().content,
+      questionText: this.questionText, explanation: this.explanation ?? '', owner: this.createdBy, quizId: this.quiz });
+    this.correctAnswer = null;
+  } catch (error) { this.invalidate('content', error.message); }
+});
+
+questionSchema.post('init', function(document) {
+  document.$locals.materialImageWasPresent = Boolean(document.content?.materialImage);
+});
+
+questionSchema.pre('validate', async function() {
+  const content = this.toObject().content;
+  if ((this.$locals.materialImageWasPresent || this.generationMetadata?.materialImageGenerationReceiptId) && !content?.materialImage) {
+    this.invalidate('content.materialImage', 'Generate and review a new image question instead of removing its reviewed image.');
+    return;
+  }
+  if (!content?.materialImage) return;
+  try {
+    const { readMaterialImageQuestionSnapshot } = await import('../services/materialImageQuestionGenerationService.js');
+    await readMaterialImageQuestionSnapshot({ owner: String(this.createdBy || ''), scopeKind: 'quiz', scopeId: String(this.quiz || ''),
+      content, question: this.toObject() });
+  } catch (error) { this.invalidate('content.materialImage', error.message); }
+});
 
 // Virtual Properties
 questionSchema.virtual('isMultipleChoice').get(function() {
@@ -398,6 +543,20 @@ questionSchema.set('toJSON', {
   virtuals: true,
   transform: function(doc, ret) {
     delete ret.__v;
+    if (ret.type === 'audio') {
+      try { ret.content = normalizeAudioNarrationContent(ret.content, { strict: false }); ret.correctAnswer = null; } catch { /* Keep invalid historical data visible for repair. */ }
+    }
+    if (isOwnedMediaActivityType(ret.type)) {
+      try { ret.content = normalizeOwnedMediaActivityContent(ret.type, ret.content, { strict: false }); ret.correctAnswer = null; } catch { /* Preserve invalid historical data for repair. */ }
+    }
+    if (isTextActivityQuestionType(ret.type)) {
+      try {
+        ret.content = normalizeTextActivityContent(ret.type, ret.content, { strict: false });
+        ret.correctAnswer = deriveTextActivityCorrectAnswer(ret.type, ret.content);
+      } catch {
+        // Keep invalid historical data visible so instructors can repair it.
+      }
+    }
     return ret;
   }
 });

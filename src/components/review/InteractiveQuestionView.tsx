@@ -1,7 +1,15 @@
+import { isOwnedMediaActivityType, type OwnedMediaActivityType } from '../../constants/ownedMediaActivityTypes';
 import { useState, useEffect } from 'react';
 import { ExtendedQuestion, questionTypes } from './reviewTypes';
 import { LearningObjectiveData } from '../generation/generationTypes';
 import BranchingScenarioTreeView from './BranchingScenarioTreeView';
+import { isTextActivity, isNonGradedActivity, TextActivityContent } from './TextActivityFields';
+import { isRuntimeGeneratedActivity } from './PracticePresentationFields';
+import MemoryGameContent from './MemoryGameContent';
+import { Link } from 'react-router-dom';
+import { AudioNarrationFields } from './AudioNarrationFields';
+import { isAudioNarrationActivity } from './audioNarrationReview';
+import { isIFrameReadingActivity, IFrameReadingContent } from './IFrameReadingFields';
 import '../../styles/components/InteractiveQuestions.css';
 
 interface InteractiveQuestionViewProps {
@@ -176,6 +184,11 @@ const InteractiveQuestionView = ({ question, index, expandedBulletPoints, toggle
           </div>
         ) : (
           <div className="standard-question">
+            {question.content?.materialImage && <figure className="material-question-image">
+              <img src={`/api/create/questions/${encodeURIComponent(question._id)}/material-image`} alt={question.content.materialImage.alt}
+                style={{ maxWidth: '100%', maxHeight: 560, objectFit: 'contain' }} />
+              <figcaption>Image from the uploaded course material · AI visual question</figcaption>
+            </figure>}
             <div className="question-text">{question.questionText}</div>
 
             <div className="question-options">
@@ -250,6 +263,21 @@ const InteractiveQuestionView = ({ question, index, expandedBulletPoints, toggle
                   );
                 })
               }
+
+              {isAudioNarrationActivity(question.type) && <div>
+                <AudioNarrationFields content={question.content} />
+                <Link className="btn btn-outline" to="?tab=preview">Open native preview</Link>
+              </div>}
+              {isOwnedMediaActivityType(question.type) && <MemoryGameContent type={question.type as OwnedMediaActivityType} quizId={question.quiz} versionId={question.content?.nativeActivityVersionId} />}
+              {isIFrameReadingActivity(question.type) && <div>
+                <IFrameReadingContent content={question.content} />
+                {question.explanation && <section aria-label="Activity notes"><strong>Activity notes:</strong><p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{question.explanation}</p></section>}
+                <Link className="btn btn-outline" to="?tab=preview">Open native preview</Link>
+              </div>}
+              {!isIFrameReadingActivity(question.type) && isTextActivity(question.type) && <div>
+                <p>Open Preview & Export to play this activity in its native H5P player.</p>
+                <details><summary>{isRuntimeGeneratedActivity(question.type) ? 'Review activity settings' : isNonGradedActivity(question.type) ? 'Review activity content' : 'Review activity content and answers'}</summary><TextActivityContent type={question.type} content={question.content} /></details>
+              </div>}
 
               {question.type === 'guess-the-answer' && (
                 <div style={{ marginTop: 12 }}>
@@ -846,22 +874,6 @@ const InteractiveQuestionView = ({ question, index, expandedBulletPoints, toggle
                     <button className="btn btn-primary" onClick={() => setDictationChecked(true)} disabled={dictationChecked}>
                       Check
                     </button>
-                  </div>
-                </div>
-              )}
-
-              {question.type === 'arithmetic-quiz' && (
-                <div className="arithmetic-quiz-question">
-                  <div style={{ padding: '20px', textAlign: 'center', backgroundColor: '#f3f4f6', borderRadius: '8px' }}>
-                    <p style={{ fontSize: '1.1em' }}>
-                      Arithmetic Quiz: <strong>{question.content?.quizType || 'addition'}</strong>
-                    </p>
-                    <p style={{ color: '#6b7280' }}>
-                      {question.content?.numQuestions || 10} questions, max number: {question.content?.maxNumber || 10}
-                    </p>
-                    <p style={{ fontSize: '0.9em', color: '#9ca3af' }}>
-                      This quiz is interactive in H5P export. Preview not available here.
-                    </p>
                   </div>
                 </div>
               )}

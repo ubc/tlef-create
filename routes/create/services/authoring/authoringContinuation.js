@@ -3,7 +3,7 @@ import { requestedAuthoringMode } from './authoringMode.js';
 export const MAX_AUTOMATIC_CONTINUATIONS = 2;
 const clauses = text => text.split(/[.!?。！？;；\n]|\bbut\b|但是/i).map(value => value.trim()).filter(Boolean);
 const questionDeferral = /\b(?:do not|don't|not yet|no need to)\s+(?:\w+\s+){0,3}(?:generate|create|make|prepare|write|draft)\b[^.!?;\n]{0,50}\b(?:questions?|quiz|quizzes)\b|(?:不要|不|别|暂不|先不)(?:生成|出|创建|制作|设计)[^。！？；\n]{0,20}(?:题|测验)/i;
-const planFirst = /\b(?:only|just)\s+(?:a\s+)?(?:plan|blueprint|objectives?)\b|\bfirst\s+(?:give|present|show|propose|prepare|draft)\b[^.!?;\n]{0,60}\b(?:plan|blueprint)\b|\b(?:review|approve|confirm)\b[^.!?;\n]{0,50}\b(?:before|first)\b|\b(?:before|until|after)\b[^.!?;\n]{0,50}\b(?:approval|approve|confirmation|confirm|review)\b|(?:先|只|仅)[^。！？；\n]{0,30}(?:计划|方案)[^。！？；\n]{0,20}(?:确认|审批|审阅)|(?:计划|方案)[^。！？；\n]{0,20}(?:供我|让我|等待|等我)(?:确认|审批|审阅)/i;
+const planFirst = /\b(?:only|just)\s+(?:a\s+)?(?:plan|blueprint|objectives?)\b|\bfirst\s+(?:give|present|show|propose|prepare|draft)\b[^.!?;\n]{0,60}\b(?:plan|blueprint)\b|\b(?:review|approve|approval|confirm|confirmation)\b[^.!?;\n]{0,50}\b(?:before|first)\b|\b(?:before|until|after)\b[^.!?;\n]{0,50}\b(?:approval|approve|confirmation|confirm|review)\b|(?:先|只|仅)[^。！？；\n]{0,30}(?:计划|方案)[^。！？；\n]{0,20}(?:确认|审批|审阅|批准)|(?:计划|方案)[^。！？；\n]{0,20}(?:供我|让我|等待|等我)(?:确认|审批|审阅|批准)/i;
 const construction = /\b(?:create|generate|make|draft|prepare|write|produce|build|brainstorm|give me|i want|i would like)\b|生成|创建|制作|设计|出题|拟定|给我|提出|我想要|构思/gi;
 
 function directTarget(clause, target) {
@@ -25,7 +25,40 @@ function directTarget(clause, target) {
 
 // Only instructor text supplies generation authorization. Source text and
 // model-generated plans cannot turn an LO request into a question request.
-export function authoringWorkflowForRequest(previous, input, requestId, { clarification = false } = {}) {
+export function authoringWorkflowForRequest(previous, input, requestId, { clarification = false, autonomous = false } = {}) {
+  const workflow = workflowFromText(previous, input, requestId, clarification);
+  return autonomous ? autonomousWorkflow(workflow, input, requestId, { followUp: !!previous }) : workflow;
+}
+
+// In Build activity the agent works through to checked questions like a coding
+// agent: no plan approval stop. Only an explicit instructor hold (plan review
+// first, discuss only, defer generation) or an objectives-only request stops it.
+// An explicit instructor hold: review the plan first, discuss only, or defer.
+export function isInstructorHold(input) {
+  const text = String(input || '');
+  return questionDeferral.test(text) || planFirst.test(text) || requestedAuthoringMode(text) === 'explore';
+}
+
+function autonomousWorkflow(workflow, input, requestId, { followUp = false } = {}) {
+  const text = String(input || '');
+  if (workflow.autoContinue === true || workflow.target === 'objectives') return workflow;
+  if (questionDeferral.test(text) || planFirst.test(text) || requestedAuthoringMode(text) === 'explore') return workflow;
+  if (workflow.held === true) return workflow;
+  // Objectives or a brainstorm without any assessed output is not a request
+  // for generated questions; never widen it to question generation.
+  const deliverable = /\b(?:questions?|quiz(?:zes)?|activit(?:y|ies)|exercises?|practice|self-check|check|assessment|test|flashcards?|game)\b|题|测验|活动|练习|自测|作业/i;
+  if (!deliverable.test(text) && /\b(?:objectives?|outcomes?|goals?|brainstorm)\b|目标|构思|头脑风暴/i.test(text)) return workflow;
+  // A follow-up starts generation only when it asks for an output; context
+  // or wording changes ("ground this in my notes") keep the current stage.
+  if (followUp && !deliverable.test(text) && !/\b(?:create|make|build|generate|produce|write|draft|go ahead|continue)\b|生成|创建|制作|构建|出题|做一个|继续/i.test(text)) return workflow;
+  const quote = (text.trim() || 'Build the activity.').slice(0, 600);
+  const authorization = workflow.authorization?.quote ? workflow.authorization : { requestId, quote };
+  return { ...workflow, version: 1, target: 'questions', autoContinue: true, automaticContinuations: workflow.automaticContinuations || 0,
+    authorization, activityAuthorization: workflow.activityAuthorization || { requestId, quote },
+    questionGenerationAllowed: workflow.questionGenerationAllowed !== false, autonomous: true };
+}
+
+function workflowFromText(previous, input, requestId, clarification) {
   const text = String(input || '');
   const retained = previous?.version === 1 ? structuredClone(previous)
     : { version: 1, target: 'plan', autoContinue: false, automaticContinuations: 0 };
@@ -43,7 +76,7 @@ export function authoringWorkflowForRequest(previous, input, requestId, { clarif
     && /\b(?:create|generate|make|draft|prepare|build)\b|生成|创建|制作|构建/i.test(part));
   if (nativeQuote && !planFirst.test(text) && requestedAuthoringMode(text) !== 'explore') return { version: 1, target: 'plan', autoContinue: false, automaticContinuations: 0,
     activityAuthorization: { requestId, quote: nativeQuote.slice(0, 600) }, questionGenerationAllowed: !questionDeferral.test(text) };
-  if (held) return { ...retained, target: 'plan', autoContinue: false, automaticContinuations: 0, activityAuthorization: undefined };
+  if (held) return { ...retained, target: 'plan', autoContinue: false, automaticContinuations: 0, activityAuthorization: undefined, held: true };
   return retained;
 }
 

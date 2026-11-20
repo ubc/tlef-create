@@ -373,12 +373,13 @@ export async function readAssistantSession(owner, id) {
           contentSummary: draft.contentSummary, reviewSummary: draft.reviewSummary, novelty: draft.novelty } } : item;
       });
       const checked = await Question.find({ _id: { $in: job.items.filter(item => item.status === 'ready').map(item => item.savedQuestionId) },
-        quiz: session.quizId, createdBy: owner, generationJob: job._id }).select('questionText type explanation generationMetadata.sourceReferences generationMetadata.reviewSummary').lean();
+        quiz: session.quizId, createdBy: owner, generationJob: job._id }).select('questionText type explanation generationMetadata.sourceReferences generationMetadata.reviewSummary generationMetadata.reviewFlags').lean();
       value.generation.questions = job.items.filter(item => item.status === 'ready').flatMap(item => {
         const question = checked.find(entry => String(entry._id) === String(item.savedQuestionId));
         return question ? [{ id: String(question._id), index: item.index + 1, type: question.type, text: question.questionText,
           explanation: question.explanation, sourceReferences: question.generationMetadata?.sourceReferences || [],
-          reviewSummary: question.generationMetadata?.reviewSummary }] : [];
+          reviewSummary: question.generationMetadata?.reviewSummary,
+          ...(question.generationMetadata?.reviewFlags?.issues?.length ? { reviewFlags: question.generationMetadata.reviewFlags } : {}) }] : [];
       });
       value.previewVersion = value.generation.readyCount;
     }

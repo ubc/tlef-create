@@ -4,9 +4,10 @@ import { configureStore } from '@reduxjs/toolkit';
 import { pubsubMiddleware } from './pubsubMiddleware';
 import { pubsubService, PUBSUB_EVENTS, type QuestionGenerationStartedPayload, type QuestionGenerationCompletedPayload } from '../../services/pubsubService';
 import planSlice, { setQuestionsGenerating } from '../slices/planSlice';
+import questionSlice, { setQuestionsGenerating as setQuestionStatus } from '../slices/questionSlice';
 
 const createTestStore = () => configureStore({
-    reducer: { plan: planSlice },
+    reducer: { plan: planSlice, question: questionSlice },
     middleware: getDefaultMiddleware => getDefaultMiddleware().concat(pubsubMiddleware)
 });
 
@@ -44,23 +45,24 @@ describe('pubsubMiddleware - Question Generation Events', () => {
         );
     });
 
-    it('should publish QUESTION_GENERATION_COMPLETED event when setQuestionsGenerating(false) is dispatched', () => {
+    it('only publishes completion when the terminal action confirms saved questions', () => {
         // Arrange
         const quizId = 'test-quiz-456';
-        const startTime = Date.now();
 
         // First set to true
         store.dispatch(setQuestionsGenerating({ generating: true, quizId }));
         publishSpy.mockClear();
 
-        // Act - set to false
-        store.dispatch(setQuestionsGenerating({ generating: false, quizId }));
+        store.dispatch(setQuestionStatus({ generating: false, quizId }));
+        expect(publishSpy).not.toHaveBeenCalled();
+        store.dispatch(setQuestionStatus({ generating: false, quizId, publishedCount: 1 }));
 
         // Assert
         expect(publishSpy).toHaveBeenCalledWith(
             PUBSUB_EVENTS.QUESTION_GENERATION_COMPLETED,
             expect.objectContaining({
                 quizId: 'test-quiz-456',
+                questionsGenerated: 1,
                 timestamp: expect.any(Number),
                 duration: expect.any(Number),
             })
@@ -121,7 +123,7 @@ describe('pubsubMiddleware - Question Generation Events', () => {
         publishSpy.mockClear();
 
         // Complete generation
-        store.dispatch(setQuestionsGenerating({ generating: false, quizId }));
+        store.dispatch(setQuestionStatus({ generating: false, quizId, publishedCount: 2 }));
 
         // Assert
         expect(publishSpy).toHaveBeenCalledWith(

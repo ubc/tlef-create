@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useNavigate, useLocation } from 'react-router-dom';
+import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAppSelector, useAppDispatch } from '../hooks/redux';
 import { setActiveCourse, setActiveQuiz, setUser } from '../store/slices/appSlice';
 import { createQuiz } from '../store/slices/quizSlice';
@@ -328,7 +328,7 @@ const Sidebar = ({ isOpen = false, onClose, collapsed = false, onToggleCollapse 
         <div className={`sidebar ${isOpen ? 'open' : ''} ${collapsed ? 'is-collapsed' : ''}`}>
           <div className="sidebar-header">
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <h1 className="sidebar-title">CREATE</h1>
+              <Link className="sidebar-title" to="/" onClick={onClose} aria-label="CREATE Dashboard">CREATE</Link>
               <button className="sidebar-collapse-button" onClick={onToggleCollapse} aria-label="Collapse sidebar" aria-expanded={!collapsed}><PanelLeftClose size={20} /></button>
               <button
                 className="sidebar-close-button"

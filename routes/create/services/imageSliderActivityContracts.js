@@ -1,0 +1,11 @@
+import { createOwnedImageDescriptionContract, ownedImageDescriptionReviewGuidance, OWNED_IMAGE_DESCRIPTION_REVIEW_SCOPE, ownedImageDescriptionRequestChangesProtectedFields } from './ownedImageDescriptionContracts.js';
+import { ownedImageDescriptionWrittenContext } from './ownedImageDescriptionWrittenContext.js';
+const contract=createOwnedImageDescriptionContract('image-slider',{writtenContext:ownedImageDescriptionWrittenContext});
+export const IMAGE_SLIDER_TYPE='image-slider';
+export const IMAGE_SLIDER_DEFINITION=contract.definition;
+export const IMAGE_SLIDER_REVIEW_CONTEXT_VERSION='image-slider-teacher-description-review-v1';
+export const IMAGE_SLIDER_NATIVE_REVIEW_GUIDANCE=ownedImageDescriptionReviewGuidance;
+export const IMAGE_SLIDER_NATIVE_TASK_REVIEW_SCOPE=OWNED_IMAGE_DESCRIPTION_REVIEW_SCOPE;
+export const normalizeImageSliderContent=contract.content, normalizeImageSliderTask=contract.task, normalizeImageSliderExplanation=contract.explanation, normalizeImageSliderVersionId=contract.versionId, deriveImageSliderAnswer=contract.answer;
+export const createImageSliderStrategy=contract.createStrategy, imageSliderGenerationContract=contract.generation;
+export const imageSliderRequestChangesProtectedFields=ownedImageDescriptionRequestChangesProtectedFields;

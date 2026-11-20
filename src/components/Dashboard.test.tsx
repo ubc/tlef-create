@@ -91,7 +91,7 @@ describe('Dashboard', () => {
   it('uses actual question counts and keeps existing questions reviewable when progress is stale', async () => {
     mocks.getFolders.mockResolvedValue({ folders: [{ ...folder, materials: [], stats: { ...folder.stats, totalQuestions: 999 }, quizzes: [{ ...folder.quizzes[0], progress: {} }] }] });
     render(<Dashboard />);
-    expect(await screen.findByRole('button', { name: /Continue Review/ })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /Preview & Export/ })).toBeInTheDocument();
     expect(screen.queryByText('999')).not.toBeInTheDocument();
     expect(screen.getByText('19')).toBeInTheDocument();
     expect(screen.queryByText("You're all caught up")).not.toBeInTheDocument();
@@ -102,14 +102,15 @@ describe('Dashboard', () => {
     render(<Dashboard />);
 
     expect(await screen.findByRole('heading', { name: 'Continue where you left off' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Your courses' })).not.toBeInTheDocument();
     expect(screen.getByText('Total Quizzes')).toBeInTheDocument();
     expect(screen.getByText('Estimated Time Saved')).toBeInTheDocument();
-    expect(screen.getAllByText('Review generated questions').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Preview and export your Quiz').length).toBeGreaterThan(0);
     expect(screen.getByText('CPSC · Quiz 2')).toBeInTheDocument();
     expect(screen.getByText('Assign materials to this Quiz')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /Continue Review/ }));
-    expect(mocks.navigate).toHaveBeenCalledWith('/course/course-1/quiz/quiz-1?tab=review');
+    fireEvent.click(screen.getByRole('button', { name: /Preview & Export/ }));
+    expect(mocks.navigate).toHaveBeenCalledWith('/course/course-1/quiz/quiz-1?tab=preview');
   });
 
   it('shows the short onboarding state only when no courses exist', async () => {

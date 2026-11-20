@@ -1,3 +1,6 @@
+import { ownedImageDescriptionEditorSupportScript, ownedImageDescriptionEditorDescriptors } from '../services/ownedImageDescriptionEditorCompatibility.js';
+import { prepareImageMultipleHotspotQuestionEditorParameters, imageMultipleHotspotQuestionEditorTextSupportScript } from '../services/imageMultipleHotspotQuestionEditorSemantics.js';
+import { prepareImageSequencingEditorParameters, imageSequencingEditorTextSupportScript } from '../services/imageSequencingEditorSemantics.js';
 import crypto from 'crypto';
 import express from 'express';
 import rateLimit from 'express-rate-limit';
@@ -15,7 +18,14 @@ import { asyncHandler } from '../utils/asyncHandler.js';
 import { errorResponse, notFoundResponse, successResponse } from '../utils/responseFormatter.js';
 import { buildNativeH5PDocument } from '../services/h5pExportService.js';
 import { getStudioCatalog } from '../services/h5pStudioCatalog.js';
+import { prepareImagePairEditorParameters, imagePairEditorTextSupportScript } from '../services/imagePairEditorSemantics.js';
+import { prepareImageHotspotQuestionEditorParameters, imageHotspotQuestionEditorTextSupportScript } from '../services/imageHotspotQuestionEditorSemantics.js';
+import { prepareMultimediaChoiceEditorParameters, multimediaChoiceEditorTextSupportScript } from '../services/multimediaChoiceEditorSemantics.js';
+import { prepareAudioDictationEditorParameters, audioDictationEditorTextSupportScript } from '../services/audioDictationEditorSemantics.js';
 import { generateStudioActivity, proposeStudioQuestionPlan, resolveStudioInstructions, validateStudioQuestionPlan, validateStudioRequestFeasibility } from '../services/h5pStudioAIService.js';
+import { assertLegacyStudioAudioRoute } from '../services/h5pLegacyAudioGate.js';
+import { resolveOwnedArScavengerPreview } from '../services/arScavengerOwnedPreviewService.js';
+import { arScavengerPreviewSandbox, arScavengerPreviewPermissionsPolicy } from '../services/arScavengerPreviewPolicy.js';
 import { suggestStudioPrompt } from '../services/studioPromptHelper.js';
 import { buildAssistantContext } from '../services/studioAssistantPlanning.js';
 import { isMaterialReady } from '../utils/generationReadiness.js';
@@ -125,6 +135,28 @@ async function removeImportedContentOnFailure(contentId) {
 }
 
 router.use(authenticateToken);
+router.get('/support/b20-owned-image-text.js', (_req, res) => {
+  res.type('application/javascript').set('Cache-Control', 'no-cache').send(ownedImageDescriptionEditorSupportScript(
+    ownedImageDescriptionEditorDescriptors(getStudioCatalog().libraries)));
+});
+router.get('/support/image-pair-task-text.js', (_req, res) => {
+  res.type('application/javascript').set('Cache-Control', 'no-cache').send(imagePairEditorTextSupportScript());
+});
+router.get('/support/find-hotspot-plain-text.js', (_req, res) => {
+  res.type('application/javascript').set('Cache-Control', 'no-cache').send(imageHotspotQuestionEditorTextSupportScript());
+});
+router.get('/support/multimedia-choice-plain-text.js', (_req, res) => {
+  res.type('application/javascript').set('Cache-Control', 'no-cache').send(multimediaChoiceEditorTextSupportScript());
+});
+router.get('/support/image-multiple-hotspot-question-plain-text.js', (_req, res) => {
+  res.type('application/javascript').set('Cache-Control', 'no-cache').send(imageMultipleHotspotQuestionEditorTextSupportScript());
+});
+router.get('/support/image-sequencing-plain-text.js', (_req, res) => {
+  res.type('application/javascript').set('Cache-Control', 'no-cache').send(imageSequencingEditorTextSupportScript());
+});
+router.get('/support/audio-dictation-plain-text.js', (_req, res) => {
+  res.type('application/javascript').set('Cache-Control', 'no-cache').send(audioDictationEditorTextSupportScript());
+});
 
 router.get('/ai/catalog', (_req, res) => successResponse(res, { types: getStudioCatalog().types.filter(type => type.mode !== 'manual') }));
 
@@ -175,6 +207,7 @@ router.post('/ai/brief', briefLimiter, asyncHandler(async (req, res) => {
 
 router.post('/ai/plan', aiLimiter, asyncHandler(async (req, res) => {
   try {
+    assertLegacyStudioAudioRoute(req.body);
     const { quizId, objectiveIds, materialIds } = req.body || {};
     let context = '';
     if (quizId || objectiveIds || materialIds) {
@@ -204,7 +237,7 @@ router.post('/ai/plan', aiLimiter, asyncHandler(async (req, res) => {
       complete: options => llmService.streamCompletion(options) });
     return successResponse(res, { plan }, 'Review the proposed type and quantity plan before generating.');
   } catch (error) {
-    const expected = ['H5P_AI_INVALID', 'H5P_AI_INPUT', 'NO_API_KEY'].includes(error.code);
+    const expected = ['H5P_AI_INVALID', 'H5P_AI_INPUT', 'H5P_AI_AUTHORING_REQUIRED', 'NO_API_KEY'].includes(error.code);
     return errorResponse(res, expected ? error.message : 'Could not prepare a question plan. Your draft was not changed.',
       expected ? error.code : 'H5P_AI_FAILED', expected ? (error.status || 422) : 502);
   }
@@ -231,6 +264,7 @@ router.post('/ai/template', aiLimiter, asyncHandler(async (req, res) => {
 }));
 
 async function generateOwnedDraft(user, body, assertActive = async () => {}) {
+  assertLegacyStudioAudioRoute(body);
   const owner = String(user.id);
   const editor = getEditor();
   const reject = (message, status = 400, code = 'H5P_AI_INPUT') => { throw Object.assign(new Error(message), { status, code }); };
@@ -244,6 +278,7 @@ async function generateOwnedDraft(user, body, assertActive = async () => {}) {
     const owned = await getOwnedContent(templateContentId, owner);
     if (!owned) reject('H5P template not found.', 404);
     template = await editor.getContent(templateContentId, toLumiUser(user));
+    assertLegacyStudioAudioRoute({ parameters: template.params?.params });
   }
   if (quizId) {
     if (!mongoose.isValidObjectId(quizId)) reject('Invalid Quiz.');
@@ -321,6 +356,7 @@ async function generateOwnedDraft(user, body, assertActive = async () => {}) {
 router.post('/ai/generate', aiLimiter, asyncHandler(async (req, res) => {
   const owner = String(req.user.id);
   try {
+    assertLegacyStudioAudioRoute(req.body);
     // Legacy synchronous callers share the same database admission control.
     // Resolve (rather than reject) the outcome so a fast validation error can
     // never become an unhandled rejection while the receipt is being created.
@@ -337,13 +373,14 @@ router.post('/ai/generate', aiLimiter, asyncHandler(async (req, res) => {
     if (error) throw error;
     return successResponse(res, { content: serializeH5PContent(record) }, 'AI draft created. Review it in the editor before use.', 201);
   } catch (error) {
-    const expected = ['H5P_AI_INVALID', 'H5P_AI_INPUT', 'H5P_AI_TEMPLATE_REQUIRED', 'H5P_EDITOR_NOT_READY', 'H5P_AI_BUSY', 'H5P_AI_RATE_LIMIT', 'NO_API_KEY'].includes(error.code);
+    const expected = ['H5P_AI_INVALID', 'H5P_AI_INPUT', 'H5P_AI_TEMPLATE_REQUIRED', 'H5P_AI_AUTHORING_REQUIRED', 'H5P_EDITOR_NOT_READY', 'H5P_AI_BUSY', 'H5P_AI_RATE_LIMIT', 'NO_API_KEY'].includes(error.code);
     return errorResponse(res, expected ? error.message : 'The AI draft could not be created. Check your AI model/key and try a smaller activity. Your original content is unchanged.', expected ? error.code : 'H5P_AI_FAILED', expected ? (error.status || 422) : 502);
   }
 }));
 
 router.post('/ai/jobs', asyncHandler(async (req, res) => {
   try {
+    assertLegacyStudioAudioRoute(req.body);
     await validateStudioRequestFeasibility(req.body?.library, req.body?.instructions);
     const job = await studioJobs.start(String(req.user.id), req.body?.requestId, async assertActive => {
       const record = await generateOwnedDraft(req.user, req.body, assertActive);
@@ -417,7 +454,18 @@ router.get('/editor-model/:contentId', asyncHandler(async (req, res) => {
       ...editorModel,
       library: content.library,
       metadata: content.params.metadata,
-      params: content.params.params
+      params: prepareImageMultipleHotspotQuestionEditorParameters(content.library,
+        prepareImageSequencingEditorParameters(content.library,
+        prepareAudioDictationEditorParameters(content.library,
+        prepareMultimediaChoiceEditorParameters(content.library,
+          prepareImageHotspotQuestionEditorParameters(content.library,
+            prepareImagePairEditorParameters(content.library, content.params.params,
+              getStudioCatalog().libraries.get('H5P.ImagePair 1.4')?.descriptor),
+            getStudioCatalog().libraries.get('H5P.ImageHotspotQuestion 1.8')?.descriptor),
+          getStudioCatalog().libraries.get('H5P.MultiMediaChoice 0.3')?.descriptor),
+        getStudioCatalog().libraries.get('H5P.Dictation 1.3')?.descriptor),
+        getStudioCatalog().libraries.get('H5P.ImageSequencing 1.1')?.descriptor),
+        getStudioCatalog().libraries.get('H5P.ImageMultipleHotspotQuestion 1.0')?.descriptor)
     }
   });
 }));
@@ -597,15 +645,28 @@ router.post('/contents/from-quiz/:quizId', asyncHandler(async (req, res) => {
   }, 'Learning Object opened in H5P Studio', HTTP_STATUS.CREATED);
 }));
 
+router.get('/contents/:contentId/device-profile', asyncHandler(async (req, res) => {
+  const profile = await resolveOwnedArScavengerPreview({ contentId: req.params.contentId, owner: String(req.user.id) });
+  res.setHeader('Cache-Control', 'private, no-store');
+  return successResponse(res, { camera: profile.camera === true, recording: profile.recording === true, popups: profile.camera === true && profile.popups === true });
+}));
+
 router.get('/contents/:contentId/preview', asyncHandler(async (req, res) => {
   const record = await getOwnedContent(req.params.contentId, req.user.id);
   if (!record) return notFoundResponse(res, 'H5P content');
-
-  const html = await renderContent(req.params.contentId, toLumiUser(req.user), {
+  const profile = await resolveOwnedArScavengerPreview({ contentId: req.params.contentId, owner: String(req.user.id) });
+  const options = {
     showFrame: true, showDownloadButton: true, showLicenseButton: true,
     showEmbedButton: false, showH5PIcon: true
-  });
-  res.removeHeader('Content-Security-Policy');
+  };
+  const html = profile.camera
+    ? await renderContent(req.params.contentId, toLumiUser(req.user), options, profile.document)
+    : await renderContent(req.params.contentId, toLumiUser(req.user), options);
+  if (profile.camera) {
+    res.setHeader('Content-Security-Policy', `sandbox ${arScavengerPreviewSandbox(profile.recording, profile.popups)}`);
+    res.setHeader('Permissions-Policy', arScavengerPreviewPermissionsPolicy(profile.recording));
+    res.setHeader('Cache-Control', 'private, no-store');
+  } else res.removeHeader('Content-Security-Policy');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   return res.type('html').send(html);
 }));

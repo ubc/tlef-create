@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { Readable } from 'node:stream';
 import { resolveNativeH5PContainerMode } from './h5pNativeDocumentConfig.js';
 
 const MAX_LIBRARY_LENGTH = 200;
@@ -145,7 +146,7 @@ export function buildLumiSaveResult(result, record) {
  * and rollback so ownership can be committed atomically at the application
  * boundary.
  */
-export async function saveNativeH5PDocument(editor, document, user) {
+export async function saveNativeH5PDocument(editor, document, user, { assertActive, signal } = {}) {
   if (
     !editor?.saveOrUpdateContentReturnMetaData
     || typeof document?.library !== 'string'
@@ -159,6 +160,21 @@ export async function saveNativeH5PDocument(editor, document, user) {
     throw error;
   }
 
+  const assets = document.packaging?.mediaAssets || [];
+  if (Object.hasOwn(document.packaging || {}, 'arScavenger') || Object.hasOwn(document.packaging || {}, 'arAssets')) {
+    const { saveArScavengerNativeDocument } = await import('./arScavengerDocumentService.js');
+    return saveArScavengerNativeDocument(editor, { library: document.library, parameters: document.parameters,
+      metadata: document.packaging.arSourceMetadata || document.metadata,
+      packaging: { arScavenger: document.packaging.arScavenger, arAssets: document.packaging.arAssets } }, user, { assertActive, signal });
+  }
+  if (Object.hasOwn(document.packaging || {}, 'textAssets') || Object.hasOwn(document.packaging || {}, 'iframeText')) {
+    const { saveIFrameTextDocument } = await import('./iframeTextDocumentService.js');
+    return saveIFrameTextDocument(editor, document, user, {
+      ...(assertActive ? { assertActive } : {}), ...(signal ? { signal } : {}),
+      saveInitial: assets.length ? () => saveNativeMediaDocument(editor, document, user, assets) : undefined
+    });
+  }
+  if (assets.length) return saveNativeMediaDocument(editor, document, user, assets);
   return editor.saveOrUpdateContentReturnMetaData(
     undefined,
     document.parameters,
@@ -166,6 +182,84 @@ export async function saveNativeH5PDocument(editor, document, user) {
     document.library,
     user
   );
+}
+
+const mediaSaveError = message => Object.assign(new Error(message), { code: 'H5P_MEDIA_SAVE_FAILED', status: 422 });
+const safeMediaPath = value => typeof value === 'string' && value.length <= 500
+  && /^(?!\/)[\w.-]+(?:\/[\w.-]+)*$/.test(value) && !value.split('/').some(part => part === '.' || part === '..');
+const replaceMediaPaths = (value, paths) => Array.isArray(value) ? value.map(item => replaceMediaPaths(item, paths))
+  : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key,
+    key === 'path' && paths.has(item) ? paths.get(item) : replaceMediaPaths(item, paths)])) : value;
+function mediaPaths(value, result = new Set()) {
+  if (value && typeof value === 'object') for (const [key, item] of Object.entries(value)) {
+    if (key === 'path' && typeof item === 'string') result.add(item);
+    else mediaPaths(item, result);
+  }
+  return result;
+}
+
+/** Copy verified private bytes through Lumi's owned temporary-file API, then
+ * verify permanent content because Lumi can silently discard failed copies. */
+async function saveNativeMediaDocument(editor, document, user, assets) {
+  const temporary = editor.temporaryFileManager;
+  const manager = editor.contentManager;
+  if (!temporary?.addFile || !temporary.deleteFile || !manager?.getContentFileStream
+    || !manager.getContentParameters || !editor.deleteContent || assets.length > 500) {
+    throw mediaSaveError('The owned media save API is unavailable.');
+  }
+  const originalPaths = mediaPaths(document.parameters), seen = new Set();
+  let total = 0;
+  for (const asset of assets) {
+    if (!safeMediaPath(asset.path) || seen.has(asset.path) || !originalPaths.has(asset.path)
+      || !Buffer.isBuffer(asset.bytes) || !asset.bytes.length || asset.bytes.length > 10 * 1024 * 1024
+      || (total += asset.bytes.length) > 45 * 1024 * 1024
+      || crypto.createHash('sha256').update(asset.bytes).digest('hex') !== asset.sha256) {
+      throw mediaSaveError('The verified media manifest is incomplete or changed.');
+    }
+    seen.add(asset.path);
+  }
+  if ([...originalPaths].some(filename => filename.startsWith('media/') && !seen.has(filename))) {
+    throw mediaSaveError('A private media reference is missing from the manifest.');
+  }
+  const allocated = [], paths = new Map(), copied = [];
+  let saved;
+  try {
+    for (const asset of assets) {
+      const filename = await temporary.addFile(asset.path, Readable.from([asset.bytes]), user);
+      allocated.push(filename);
+      if (!safeMediaPath(filename) || copied.some(item => item.filename === filename)) throw mediaSaveError('The media upload returned an invalid file reference.');
+      paths.set(asset.path, `${filename}#tmp`); copied.push({ ...asset, filename });
+    }
+    saved = await editor.saveOrUpdateContentReturnMetaData(undefined,
+      replaceMediaPaths(document.parameters, paths), structuredClone(document.metadata), document.library, user);
+    const permanentParameters = await manager.getContentParameters(saved.id, user);
+    const permanentPaths = mediaPaths(permanentParameters);
+    for (const asset of copied) {
+      if (!permanentPaths.has(asset.filename)) throw mediaSaveError('The saved activity lost a media reference.');
+      const stream = await manager.getContentFileStream(saved.id, asset.filename, user);
+      const digest = crypto.createHash('sha256'); let size = 0;
+      try {
+        for await (const chunk of stream) {
+          size += chunk.length;
+          if (size > asset.bytes.length) throw mediaSaveError('The saved media bytes changed.');
+          digest.update(chunk);
+        }
+      } finally { stream.destroy?.(); }
+      if (size !== asset.bytes.length || digest.digest('hex') !== asset.sha256) throw mediaSaveError('The saved media bytes changed.');
+    }
+    return saved;
+  } catch (error) {
+    if (saved?.id) {
+      try { await editor.deleteContent(saved.id, user); }
+      catch { console.error('Failed to roll back the new media activity.'); }
+    }
+    throw error;
+  } finally {
+    for (const filename of allocated) {
+      try { await temporary.deleteFile(filename, user); }
+      catch { console.error('Failed to clean up an owned temporary media file.'); }
+    }
+  }
 }
 
 /**
@@ -178,7 +272,9 @@ export async function saveNativeH5PDocumentAndRecord({
   document,
   user,
   cleanupUser = user,
-  createRecord
+  createRecord,
+  assertActive,
+  signal
 }) {
   if (typeof createRecord !== 'function') {
     const error = new Error('A native H5P record factory is required.');
@@ -186,7 +282,7 @@ export async function saveNativeH5PDocumentAndRecord({
     throw error;
   }
 
-  const result = await saveNativeH5PDocument(editor, document, user);
+  const result = await saveNativeH5PDocument(editor, document, user, { assertActive, signal });
 
   try {
     const record = await createRecord(result, document);

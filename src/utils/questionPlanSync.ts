@@ -1,9 +1,13 @@
-import type { Question } from '../services/api';
+import { isOwnedMediaActivityType } from '../constants/ownedMediaActivityTypes';
+import type { MaterialImageSelection, Question } from '../services/api';
 import type { PlanItem } from '../components/generation/generationTypes';
+import { materialImagePlanFields } from '../components/generation/generationTypes';
 import { getQuestionLearningObjectiveId } from './questionLearningObjective';
 
-function getPlanGroupKey(learningObjectiveId: string, type: string) {
-  return `${learningObjectiveId}::${type}`;
+function getPlanGroupKey(learningObjectiveId: string, type: string, templateId?: string, materialImage?: MaterialImageSelection) {
+  const imageKey = type === 'multiple-choice' && materialImage
+    ? `::material-image::${materialImage.materialId}::${materialImage.imageId}::${materialImage.sha256}` : '';
+  return `${learningObjectiveId}::${type}${isOwnedMediaActivityType(type) ? `::${templateId || ''}` : ''}${imageKey}`;
 }
 
 function getQuestionMatchScore(item: PlanItem, question: Question) {
@@ -33,6 +37,8 @@ function createPlanItemFromQuestion(question: Question): PlanItem {
     bloomLevel: metadata?.bloomLevel as PlanItem['bloomLevel'],
     pedagogicalIntent: metadata?.pedagogicalIntent as PlanItem['pedagogicalIntent'],
     rationale: metadata?.planRationale,
+    ...(isOwnedMediaActivityType(question.type) && { nativeTemplateVersionId: metadata?.nativeTemplateVersionId || question.content?.nativeActivityVersionId }),
+    ...materialImagePlanFields({ type: question.type, selectionMode: question.content?.selectionMode, materialImage: question.content?.materialImage }),
     ...(question.type === 'multiple-choice' && {
       selectionMode: question.content?.selectionMode || 'single'
     }),
@@ -56,9 +62,9 @@ export function reconcilePlanItemsWithQuestions(
 
   questions.forEach(question => {
     const learningObjectiveId = getQuestionLearningObjectiveId(question) || '';
-    const groupKey = getPlanGroupKey(learningObjectiveId, question.type);
+    const groupKey = getPlanGroupKey(learningObjectiveId, question.type, question.generationMetadata?.nativeTemplateVersionId || question.content?.nativeActivityVersionId, question.content?.materialImage);
     const candidates = planItems.filter(item => (
-      getPlanGroupKey(item.learningObjectiveId, item.type) === groupKey
+      getPlanGroupKey(item.learningObjectiveId, item.type, item.nativeTemplateVersionId, item.materialImage) === groupKey
     ));
 
     if (candidates.length > 0) {

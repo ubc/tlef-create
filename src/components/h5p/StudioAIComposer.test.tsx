@@ -25,6 +25,65 @@ const renderComposer = () => render(<StudioAIComposer contents={[]} quizId="quiz
 describe('Studio AI guided creation', () => {
   beforeEach(() => { vi.clearAllMocks(); sessionStorage.clear(); mocks.catalog.mockResolvedValue({ data: { types } }); mocks.folders.mockResolvedValue({ folders: [] }); mocks.quizzes.mockResolvedValue({ quizzes: [] }); mocks.materials.mockResolvedValue({ materials: [] }); mocks.objectives.mockResolvedValue({ objectives: [] }); });
 
+  it('requires a real saved AR template and opens its saved chat without a generic job or blank preparation', async () => {
+    mocks.catalog.mockResolvedValue({ data: { types: [...types, { library: 'H5P.ARScavenger 1.4', machineName: 'H5P.ARScavenger', title: 'AR Scavenger',
+      version: '1.4.1', mode: 'template', category: 'Media activities', guidance: 'Revise existing enabled reading only.' }] } });
+    const template = { contentId: 'ar-owned', title: 'Teacher AR', mainLibrary: 'H5P.ARScavenger 1.4' } as H5PStudioContent;
+    const open = vi.fn();
+    render(<StudioAIComposer contents={[template, { ...template, contentId: 'wrong', title: 'Wrong AR minor', mainLibrary: 'H5P.ARScavenger 1.3' }]}
+      onGenerated={onGenerated} onBusyChange={onBusyChange} onOpenTemplateAuthoring={open} />);
+    fireEvent.change(await screen.findByLabelText('Activity type'), { target: { value: 'H5P.ARScavenger 1.4' } });
+    const button = screen.getByRole('button', { name: 'Open AR template in AI chat' }); expect(button).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Generate AI draft' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Prepare a template/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'Wrong AR minor' })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Saved template (required)'), { target: { value: 'ar-owned' } });
+    fireEvent.click(button); expect(open).toHaveBeenCalledExactlyOnceWith(template);
+    expect(mocks.generate).not.toHaveBeenCalled(); expect(mocks.prepare).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem('create-studio-generation-receipt')).toBeNull();
+  });
+
+  it.each(['H5P.IFrameEmbed 1.0', 'H5P.IFrameEmbed 99.1'])('routes %s to native AI chat without a legacy job or invented TXT source', async library => {
+    mocks.catalog.mockResolvedValue({ data: { types: [...types, { library, machineName: 'H5P.IFrameEmbed', title: 'IFrame Embed', version: '1.0.29',
+      category: 'Questions & text activities', mode: 'generate', guidance: 'Complete embedded reading.' }] } });
+    const open = vi.fn();
+    render(<StudioAIComposer contents={[]} onGenerated={onGenerated} onBusyChange={onBusyChange} onOpenAuthoring={open} />);
+    fireEvent.change(await screen.findByLabelText('Activity type'), { target: { value: library } });
+    fireEvent.change(screen.getByLabelText('Teaching instructions'), { target: { value: 'Create a complete source reading. 中文 <literal>' } });
+    expect(screen.queryByRole('button', { name: 'Generate AI draft' })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Saved template/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Confirm the IFrame Embed target/)).toHaveTextContent('complete reading is reviewed and saved as a local text document');
+    fireEvent.click(screen.getByRole('button', { name: 'Open AI chat' }));
+    expect(open).toHaveBeenCalledExactlyOnceWith(); expect(mocks.generate).not.toHaveBeenCalled(); expect(mocks.prepare).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem('create-studio-generation-receipt')).toBeNull();
+  });
+
+  it.each(['H5P.Audio 1.5', 'H5P.Audio 99.1'])('routes %s to native AI chat without a legacy job, UUID or hidden brief transfer', async library => {
+    mocks.catalog.mockResolvedValue({ data: { types: [...types, { library, machineName: 'H5P.Audio', title: 'Audio', version: '1.5.7',
+      category: 'Media activities', mode: 'generate', guidance: 'Audio narration.' }] } });
+    const open = vi.fn();
+    render(<StudioAIComposer contents={[]} onGenerated={onGenerated} onBusyChange={onBusyChange} onOpenAuthoring={open} />);
+    fireEvent.change(await screen.findByLabelText('Activity type'), { target: { value: library } });
+    fireEvent.change(screen.getByLabelText('Teaching instructions'), { target: { value: 'Narrate this complete lesson. 中文🧠' } });
+    expect(screen.queryByRole('button', { name: 'Generate AI draft' })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Saved template/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Confirm the Audio target and select its materials there/)).toHaveTextContent('Quick activity brief stays saved here');
+    fireEvent.click(screen.getByRole('button', { name: 'Open AI chat' }));
+    expect(open).toHaveBeenCalledExactlyOnceWith();
+    expect(mocks.generate).not.toHaveBeenCalled(); expect(mocks.prepare).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem('create-studio-generation-receipt')).toBeNull();
+  });
+
+  it('keeps Audio Recorder on its existing Quick generation route', async () => {
+    mocks.catalog.mockResolvedValue({ data: { types: [...types, { library: 'H5P.AudioRecorder 1.0', machineName: 'H5P.AudioRecorder', title: 'Audio Recorder',
+      version: '1.0.1', category: 'Questions & text activities', mode: 'generate', guidance: 'Create a recording task.' }] } });
+    renderComposer();
+    fireEvent.change(await screen.findByLabelText('Activity type'), { target: { value: 'H5P.AudioRecorder 1.0' } });
+    fireEvent.change(screen.getByLabelText('Teaching instructions'), { target: { value: 'Record a source-grounded reflection.' } });
+    expect(screen.getByRole('button', { name: 'Generate AI draft' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Open AI chat' })).not.toBeInTheDocument();
+  });
+
   it('blocks unavailable/media types with an actionable explanation', async () => {
     renderComposer();
     const selector = await screen.findByLabelText('Activity type');

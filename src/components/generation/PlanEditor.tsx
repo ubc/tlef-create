@@ -1,6 +1,9 @@
+import { isOwnedMediaActivityType, ownedMediaActivityLabel, type OwnedMediaActivityType } from '../../constants/ownedMediaActivityTypes';
 import { useState } from 'react';
-import { Plus, Minus, X } from 'lucide-react';
+import { Plus, Minus, X, Trash2 } from 'lucide-react';
 import { PlanItem, LearningObjectiveData } from './generationTypes';
+import OwnedMediaTemplatePicker from './OwnedMediaTemplatePicker';
+import MaterialImagePicker from './MaterialImagePicker';
 import {
   TargetFormat,
   UNAVAILABLE_QUESTION_TYPES,
@@ -30,6 +33,10 @@ interface PlanEditorProps {
   onPlanItemsChange: (items: PlanItem[]) => void;
   targetFormat: TargetFormat;
   readOnly?: boolean;
+  quizId?: string;
+  onTemplatePinningChange?: (rowId: string, pinning: boolean) => void;
+  assignedMaterials?: string[];
+  onMaterialImagePendingChange?: (rowId: string, pending: boolean) => void;
 }
 
 export default function PlanEditor({
@@ -37,7 +44,11 @@ export default function PlanEditor({
   learningObjectives,
   onPlanItemsChange,
   targetFormat,
-  readOnly = false
+  readOnly = false,
+  quizId,
+  onTemplatePinningChange,
+  assignedMaterials,
+  onMaterialImagePendingChange
 }: PlanEditorProps) {
   const [expandedSummary, setExpandedSummary] = useState(false);
   const questionTypes = getQuestionTypesForTarget(targetFormat);
@@ -70,6 +81,10 @@ export default function PlanEditor({
 
   const handleTypeChange = (id: string, newType: string) => {
     const updates: Partial<PlanItem> = { type: newType };
+    if (newType !== planItems.find(item => item.id === id)?.type) {
+      updates.nativeTemplateVersionId = undefined;
+      updates.materialImage = undefined;
+    }
     if (newType === 'multiple-choice') {
       updates.selectionMode = 'single';
     } else {
@@ -148,17 +163,24 @@ export default function PlanEditor({
   return (
     <div className="plan-editor">
       <div className="plan-editor-header">
-        <h3>Question Plan</h3>
-        <p className="plan-editor-subtitle">
-          Specify the question types and learning objectives for your quiz
-        </p>
+        <div>
+          <h3>Question Plan</h3>
+          <p className="plan-editor-subtitle">
+            Specify the question types and learning objectives for your quiz
+          </p>
+        </div>
+        {planItems.length > 0 && (
+          <button type="button" className="btn btn-outline" disabled={readOnly} onClick={() => onPlanItemsChange([])}>
+            <Trash2 size={16} aria-hidden="true" /> Clear all rows
+          </button>
+        )}
       </div>
 
       {(targetFormat === 'standalone' || targetFormat === 'mixed-activity') && UNAVAILABLE_QUESTION_TYPES['branching-scenario'] && (
         <p className="input-hint" role="note">{UNAVAILABLE_QUESTION_TYPES['branching-scenario']}</p>
       )}
       {targetFormat === 'standalone' && (
-        <p className="input-hint" role="note">Standalone creates one activity. Keep one row with a count of one; a Branching Scenario can cover several learning objectives within that row.</p>
+        <p className="input-hint" role="note">Each Standalone activity can be exported as its own H5P file. Add rows to plan different activities.</p>
       )}
       <div className="plan-editor-table">
         <div className="plan-editor-table-header">
@@ -169,6 +191,7 @@ export default function PlanEditor({
         </div>
 
         <div className="plan-editor-rows">
+          {planItems.length === 0 && <p className="plan-editor-empty">No rows in this plan.</p>}
           {planItems.map((item) => {
             const lo = learningObjectives.find(lo => lo._id === item.learningObjectiveId);
             const showCustomPrompt = !item.learningObjectiveId || item.type === 'documentation-tool';
@@ -190,6 +213,12 @@ export default function PlanEditor({
                       </option>
                     ))}
                   </select>
+                  {item.type === 'arithmetic-quiz' && <p className="input-hint">Each item is one random practice quiz. Specify its mode and maximum problems in the instructions; review the generated settings before playing.</p>}
+                  {item.type === 'course-presentation' && <p className="input-hint">Each item is one reading presentation with 1–8 text slides, without graded questions.</p>}
+                  {item.type === 'iframe-embed' && <p className="input-hint">Each item is one complete ungraded embedded reading of up to 6,000 text characters. CREATE saves a local text document; no website, media template or answer key is required.</p>}
+                  {item.type === 'audio-recorder' && <p className="input-hint">Each item is one recording activity. AI writes the recording prompt; learners use a microphone to record, listen and download their audio. There is no automatic transcription or grading.</p>}
+                  {item.type === 'drag-and-drop' && <p className="input-hint">Each item is one text drag activity with 2–6 pairs. AI creates draggable text, target labels, explanations and optional hints; no image is required. Check the pair mappings in Review and play the native interaction in Preview.</p>}
+                  {isOwnedMediaActivityType(item.type) && <p className="input-hint">{item.type === 'ar-scavenger' ? 'Each item adapts all enabled existing introduction/outro and marker AdvancedText reading in one saved AR Scavenger. Choose its owned template below; markers, models, media, child questions, answers and scoring remain protected.' : item.type === 'collage' || item.type === 'image-slider' ? 'Each item revises only existing alternative text and nonempty hover text in one saved image resource while preserving teacher meaning and images. Choose its media template below.' : item.type === 'interactive-video' ? 'Each item adapts the existing reading text in one saved Interactive Video. Choose its video template below and check native questions and submission in Preview.' : item.type === 'virtual-tour' ? 'Each item adapts the existing scene descriptions and AdvancedText reading bodies in one saved Virtual Tour. Choose its media template below.' : item.type === 'find-multiple-hotspots' ? 'Each item adapts only the existing task instructions for one saved multiple-hotspot activity. Choose its media template below.' : item.type === 'image-sequencing' ? 'Each item adapts only the task instructions for one saved image-ordering activity. Choose its media template below.' : item.type === 'audio-dictation' ? 'Each item adapts only the existing listening instructions for one saved Dictation activity. Choose its audio template below.' : item.type === 'multimedia-choice' ? 'Each item adapts only the existing question body for one saved image-choice activity. Choose its media template below.' : item.type === 'find-the-hotspot' ? 'Each item adapts only the existing task instructions for one saved visual hotspot question. Choose its media template below.' : item.type === 'image-pair' ? 'Each item adapts only the task instructions for one saved image-pairing game. Choose its media template below.' : item.type === 'image-juxtaposition' ? 'Each item adapts only the reading description for one saved two-image comparison. Choose its media template below.' : item.type === 'image-hotspots' ? 'Each item adapts the popup reading text for one saved hotspot image. Choose its media template below.' : item.type === 'agamotto' ? 'Each item adapts the reading text for one saved image sequence. Choose its media template below.' : 'Each item adapts one saved image-card game. Choose its media template below.'}</p>}
                   {item.type === 'multiple-choice' && (
                     <div style={{ marginTop: 8 }}>
                       <label style={{ display: 'block', fontSize: '0.75rem', opacity: 0.7, marginBottom: 4 }}>
@@ -197,7 +226,8 @@ export default function PlanEditor({
                       </label>
                       <select
                         value={item.selectionMode || 'single'}
-                        onChange={(e) => handleUpdateItem(item.id, { selectionMode: e.target.value as 'single' | 'multiple' })}
+                        onChange={(e) => handleUpdateItem(item.id, { selectionMode: e.target.value as 'single' | 'multiple',
+                          ...(e.target.value === 'multiple' && { materialImage: undefined }) })}
                         disabled={readOnly}
                         className="plan-select"
                       >
@@ -223,6 +253,9 @@ export default function PlanEditor({
                       </option>
                     ))}
                   </select>
+                  {item.type === 'find-the-words' && (
+                    <p className="input-hint">Find the Words practices recognizing key terms. Choose a vocabulary objective. For a goal that asks learners to explain, calculate, or compare, choose a question type that lets them do that.</p>
+                  )}
                   {item.type === 'branching-scenario' && learningObjectives.length > 1 && (
                     <div className="plan-branching-objectives" style={{ marginTop: 8 }}>
                       <span className="input-hint">Also cover in this one scenario (optional)</span>
@@ -324,6 +357,17 @@ export default function PlanEditor({
                   </button>
                 </div>
 
+                {item.type === 'timeline' && <p className="input-hint" style={{ gridColumn: '1 / -1' }}>
+                  Timeline needs source material that explicitly dates events related to this topic. A course term or slide footer does not date an event. Use Focus Area to point to a dated case in the material.
+                </p>}
+                {item.type === 'multiple-choice' && item.selectionMode !== 'multiple' && <div style={{ width: '100%', flexBasis: '100%' }}>{quizId
+                  ? <MaterialImagePicker quizId={quizId} materialIds={assignedMaterials} value={item.materialImage}
+                    onChange={materialImage => handleUpdateItem(item.id, { materialImage })} readOnly={readOnly}
+                    onSelectionPendingChange={pending => onMaterialImagePendingChange?.(item.id, pending)} />
+                  : <p className="input-hint">Open a learning object to choose an image from its uploaded materials.</p>}</div>}
+                {isOwnedMediaActivityType(item.type) && <div style={{ width: '100%', flexBasis: '100%' }}>{quizId
+                  ? <OwnedMediaTemplatePicker type={item.type as OwnedMediaActivityType} quizId={quizId} value={item.nativeTemplateVersionId} onChange={nativeTemplateVersionId => handleUpdateItem(item.id, { nativeTemplateVersionId })} readOnly={readOnly} onPinningChange={pinning => onTemplatePinningChange?.(item.id, pinning)} />
+                  : <p className="input-hint">Open a learning object to choose a saved {ownedMediaActivityLabel(item.type as OwnedMediaActivityType)} media template.</p>}</div>}
                 {showCustomPrompt && (
                   <div className={`plan-custom-prompt${item.type === 'documentation-tool' ? ' plan-custom-prompt-documentation' : ''}`}>
                     <textarea
@@ -415,7 +459,7 @@ export default function PlanEditor({
 
         {!readOnly && (
           <div className="plan-editor-add-row">
-            <button onClick={handleAddRow} className="add-row-btn">
+            <button type="button" onClick={handleAddRow} className="add-row-btn">
               <Plus size={16} />
               Add Row
             </button>

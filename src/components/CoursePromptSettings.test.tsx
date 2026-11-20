@@ -88,4 +88,41 @@ describe('CoursePromptSettings validation fixes', () => {
     expect(screen.getByText(/unchanged CREATE system default/i)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Apply Changes' })).not.toBeInTheDocument();
   });
+
+  it('loads and saves the course objective prompt and keeps a draft when collapsed', async () => {
+    const objectivePrompt = 'Use observable verbs.';
+    mocks.getPrompt.mockResolvedValueOnce({ prompt: { source: 'system', editablePrompt: '' } });
+    mocks.getPrompt.mockResolvedValueOnce({
+      prompt: { source: 'course', editablePrompt: objectivePrompt, activeOverride: { version: 1 } }
+    });
+    mocks.savePrompt.mockResolvedValue({
+      prompt: { version: 1 },
+      validation: { status: 'valid', errors: [], warnings: [], suggestions: [] }
+    });
+    render(<CoursePromptSettings courseId="course-1" objectiveOnly />);
+    const toggle = screen.getByRole('button', { name: 'Edit course objective prompt' });
+    expect(mocks.getPrompt).not.toHaveBeenCalled();
+
+    fireEvent.click(toggle);
+    const editor = await screen.findByLabelText('Editable course prompt instructions');
+    expect(mocks.getPrompt).toHaveBeenCalledWith('course-1', 'learning-objectives', 'general');
+    expect(screen.queryByLabelText('Prompt Type')).not.toBeInTheDocument();
+    expect(screen.getByText(/across all quizzes in this course/)).toBeInTheDocument();
+    const save = screen.getByRole('button', { name: 'Save Course Prompt' });
+    expect(save).toBeDisabled();
+
+    fireEvent.change(editor, { target: { value: objectivePrompt } });
+    fireEvent.click(toggle);
+    fireEvent.click(toggle);
+    expect(screen.getByLabelText('Editable course prompt instructions')).toHaveValue(objectivePrompt);
+    expect(mocks.getPrompt).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save Course Prompt' }));
+    expect(await screen.findByText('Course prompt saved as version 1.')).toBeInTheDocument();
+    expect(mocks.savePrompt).toHaveBeenCalledWith('course-1', expect.objectContaining({
+      promptType: 'learning-objectives',
+      approach: 'general',
+      customInnerPrompt: objectivePrompt
+    }));
+  });
 });

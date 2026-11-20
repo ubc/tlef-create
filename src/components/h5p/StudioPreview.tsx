@@ -1,8 +1,30 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { h5pPreviewAllow, isAudioRecorderH5PLibrary, isSpeechH5PLibrary } from '../../utils/h5pSpeechPermissions';
+import { h5pEditorApi } from '../../services/api';
 
 /** H5P's embed protocol, scoped to this authenticated, same-origin preview. */
-export default function StudioPreview({ contentId, title }: { contentId: string; title: string }) {
+export default function StudioPreview({ contentId, title, library, requiresMicrophone = false, revision }: { contentId: string; title: string; library?: string | null; requiresMicrophone?: boolean; revision?: string }) {
   const frameRef = useRef<HTMLIFrameElement>(null);
+  const [verified, setVerified] = useState<{ scope: string; camera: boolean; recording: boolean; popups: boolean } | null>(null);
+  const scope = JSON.stringify([contentId, revision, library]);
+  const arHint = /^H5P\.ARScavenger(?:\s|$)/u.test(library || '');
+  const camera = verified?.scope === scope && verified.camera === true;
+  const recording = camera && verified?.recording === true;
+  const popups = camera && verified?.popups === true;
+  const microphone = arHint || camera ? recording : requiresMicrophone || isSpeechH5PLibrary(library) || isAudioRecorderH5PLibrary(library);
+  useEffect(() => {
+    let active = true;
+    // Re-selecting a previous content ID must perform a new owned-source check.
+    setVerified(null);
+    void Promise.resolve().then(() => h5pEditorApi.getDeviceProfile(contentId)).then(response => {
+      const data = response?.data;
+      if (active && response.success === true && typeof data?.camera === 'boolean' && typeof data.recording === 'boolean') {
+        setVerified({ scope, camera: data.camera, recording: data.recording, popups: data.camera === true && data.popups === true });
+      }
+      else if (active) setVerified({ scope, camera: false, recording: false, popups: false });
+    }).catch(() => { if (active) setVerified({ scope, camera: false, recording: false, popups: false }); });
+    return () => { active = false; };
+  }, [contentId, scope]);
 
   useEffect(() => {
     const frame = frameRef.current;
@@ -45,13 +67,19 @@ export default function StudioPreview({ contentId, title }: { contentId: string;
       window.removeEventListener('resize', resize);
       frame.removeEventListener('load', ready);
     };
-  }, [contentId]);
+  }, [contentId, camera, recording, popups]);
 
-  return <iframe
+  return <>
+  {arHint && !camera && <p role="status">{verified?.scope === scope ? 'Camera preview is unavailable until this saved activity is verified. Refresh the activity or check its complete local assets in Studio.' : 'Checking this saved activity before allowing camera access…'}</p>}
+  <iframe
     ref={frameRef}
+    key={`${scope}:${camera}:${recording}:${popups}`}
     className="h5p-studio-preview"
-    src={`/api/create/h5p-editor/contents/${encodeURIComponent(contentId)}/preview`}
+    src={arHint && !camera ? 'about:blank' : `/api/create/h5p-editor/contents/${encodeURIComponent(contentId)}/preview`}
     title={`Preview ${title}`}
+    sandbox={camera ? `allow-scripts allow-same-origin${recording ? ' allow-downloads' : ''}${popups ? ' allow-popups allow-popups-to-escape-sandbox' : ''}` : arHint ? 'allow-scripts' : undefined}
+    allow={`${h5pPreviewAllow(microphone)}; camera ${camera ? "'self'" : "'none'"}`}
     allowFullScreen
-  />;
+  />
+  </>;
 }

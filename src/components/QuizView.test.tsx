@@ -115,12 +115,15 @@ describe('QuizView tabs', () => {
     expect(screen.getByRole('button', { name: /^Preview/ })).toBeEnabled();
   });
 
-  it('changes Review from attention to complete after instructor confirmation', async () => {
-    state.quiz.currentQuiz.questions = ['question-1'];
+  it('enables Preview once questions are saved and shows Review as optional', async () => {
     const view = render(<QuizView />);
-    expect(await screen.findByRole('button', { name: /Review 1 question to check/ })).toHaveAttribute('data-state', 'attention');
-    state.quiz.currentQuiz.progress.reviewCompleted = true;
+    expect(screen.getByRole('button', { name: /^Preview/ })).toBeDisabled();
+    state.quiz.currentQuiz.questions = ['question-1'];
     view.rerender(<QuizView />);
-    expect(screen.getByRole('button', { name: /Review Reviewed · 1 question/ })).toHaveAttribute('data-state', 'complete');
+    expect(screen.getByRole('button', { name: /Review Optional · 1 question/ })).toHaveAttribute('data-state', 'available');
+    const preview = screen.getByRole('button', { name: /^Preview/ });
+    expect(preview).toBeEnabled();
+    fireEvent.click(preview);
+    expect(setSearchParams).toHaveBeenCalledWith(new URLSearchParams('tab=preview'));
   });
 });

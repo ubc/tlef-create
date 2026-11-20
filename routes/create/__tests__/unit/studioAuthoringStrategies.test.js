@@ -90,5 +90,5 @@ test('class strategies preserve prototype behavior and private state, including 
   expect(specialized.postValidate({ parameters: { answer: 'specific answer' } })).toEqual({ answer: 'specific answer' });
   expect(() => specialized.postValidate({ parameters: { answer: 'other' } })).toThrow('Unexpected answer');
   expect(registry.resolve('H5P.Unregistered 1.0').postValidate({ parameters: {} })).toEqual({ checked: 2 });
-  expect(Object.keys(specialized)).toEqual(['id', 'guidance', 'buildContract', 'validateRequest', 'postValidate']);
+  expect(Object.keys(specialized)).toEqual(['id', 'guidance', 'buildContract', 'validateRequest', 'postValidate', 'prepareParameters']);
 });

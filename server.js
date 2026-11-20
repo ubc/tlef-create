@@ -8,7 +8,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import createRoutes from './routes/create/createRoutes.js';
 import { passport } from './routes/create/middleware/passport.js';
-import { allowSandboxedH5PAsset } from './routes/create/middleware/h5pAssetHeaders.js';
+import { allowSandboxedH5PAsset, allowSandboxedH5PLibraryPreflight } from './routes/create/middleware/h5pAssetHeaders.js';
 import connectDB, { getMongoUri } from './routes/create/config/database.js';
 import mongoose from 'mongoose';
 
@@ -106,6 +106,7 @@ if (process.env.NODE_ENV === 'production') {
   corsOrigin = ['http://localhost:3000', 'http://localhost:8080', 'http://localhost:8081', 'http://localhost:8090', 'http://localhost:8092', 'http://localhost:8093', 'http://tlef-create-dev.com:7737'];
 }
 
+app.use(allowSandboxedH5PLibraryPreflight);
 app.use(cors({
   origin: corsOrigin,
   credentials: true,

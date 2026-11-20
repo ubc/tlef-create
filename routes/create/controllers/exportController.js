@@ -10,6 +10,7 @@ import fs from 'fs/promises';
 import crypto from 'crypto';
 
 import { createH5PPackage } from '../services/h5pExportService.js';
+import { resolveNativeH5PContainerMode } from '../services/h5pNativeDocumentConfig.js';
 import { createPDFExport } from '../services/pdfExportService.js';
 import { createMarkdownExport } from '../services/markdownExportService.js';
 import { getQuestionTypeBreakdown, getDifficultyDistribution, estimateExportSize } from '../services/exportUtils.js';
@@ -38,14 +39,31 @@ router.post('/h5p/:quizId', authenticateToken, validateQuizId, asyncHandler(asyn
     return errorResponse(res, 'Quiz must have questions before exporting', 'NO_QUESTIONS', HTTP_STATUS.BAD_REQUEST);
   }
 
+  const questionId = req.body?.questionId;
+  const isStandalone = resolveNativeH5PContainerMode(quiz) === 'standalone';
+  let source = quiz;
+  let activitySuffix = '';
+  if (questionId !== undefined) {
+    if (!isStandalone || typeof questionId !== 'string' || !/^[a-f\d]{24}$/iu.test(questionId)) {
+      return errorResponse(res, 'Select a valid Standalone activity to export.', 'INVALID_EXPORT_ACTIVITY', HTTP_STATUS.BAD_REQUEST);
+    }
+    const index = quiz.questions.findIndex(question => String(question._id) === questionId.toLowerCase());
+    if (index < 0) return notFoundResponse(res, 'Activity');
+    source = quiz.toObject();
+    source.questions = [source.questions[index]];
+    activitySuffix = `_activity_${index + 1}`;
+  } else if (isStandalone && quiz.questions.length > 1) {
+    return errorResponse(res, 'Select which Standalone activity to export.', 'EXPORT_ACTIVITY_REQUIRED', HTTP_STATUS.BAD_REQUEST);
+  }
+
   try {
     const exportId = crypto.randomBytes(16).toString('hex');
-    const filename = `${quiz.name.replace(/[^a-zA-Z0-9]/g, '_')}_${exportId}.h5p`;
+    const filename = `${quiz.name.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 160)}${activitySuffix}_${exportId}.h5p`;
     const uploadsDir = path.join('./routes/create/uploads/');
     const filePath = path.join(uploadsDir, filename);
 
     await fs.mkdir(uploadsDir, { recursive: true });
-    await createH5PPackage(quiz, filePath);
+    await createH5PPackage(source, filePath);
 
     if (quiz.addExport) {
       await quiz.addExport(filePath);
@@ -61,7 +79,7 @@ router.post('/h5p/:quizId', authenticateToken, validateQuizId, asyncHandler(asyn
       downloadUrl: `/api/export/${exportId}/download`,
       previewUrl: `/api/export/${req.params.quizId}/preview`,
       metadata: {
-        questionCount: quiz.questions.length,
+        questionCount: source.questions.length,
         objectiveCount: quiz.learningObjectives.length,
         exportFormat: 'h5p',
         fileSize: stats.size
@@ -131,6 +149,7 @@ router.post('/pdf/:quizId', authenticateToken, validateQuizId, asyncHandler(asyn
       }
     }, 'PDF export generated successfully', HTTP_STATUS.CREATED);
   } catch (error) {
+    if (error.code === 'MATERIAL_IMAGE_PRINT_EXPORT_UNAVAILABLE') return errorResponse(res, error.message, error.code, 422);
     console.error('PDF export error:', error);
     return errorResponse(res, 'Failed to generate PDF export', 'EXPORT_ERROR', HTTP_STATUS.SERVICE_UNAVAILABLE);
   }
@@ -183,6 +202,7 @@ router.post('/markdown/:quizId', authenticateToken, validateQuizId, asyncHandler
       }
     }, 'Markdown export generated successfully', HTTP_STATUS.CREATED);
   } catch (error) {
+    if (error.code === 'MATERIAL_IMAGE_PRINT_EXPORT_UNAVAILABLE') return errorResponse(res, error.message, error.code, 422);
     console.error('Markdown export error:', error);
     return errorResponse(res, 'Failed to generate Markdown export', 'EXPORT_ERROR', HTTP_STATUS.SERVICE_UNAVAILABLE);
   }

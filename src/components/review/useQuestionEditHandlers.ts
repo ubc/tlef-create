@@ -1,4 +1,7 @@
 import { ExtendedQuestion } from './reviewTypes';
+import { isTextActivity, textActivityAnswer } from './TextActivityFields';
+import { isAudioNarrationActivity } from './audioNarrationReview';
+import { isIFrameReadingActivity } from './IFrameReadingFields';
 
 export function useQuestionEditHandlers(
   questions: ExtendedQuestion[],
@@ -12,9 +15,17 @@ export function useQuestionEditHandlers(
   };
 
   const updateQuestion = (questionId: string, field: keyof ExtendedQuestion, value: ExtendedQuestion[keyof ExtendedQuestion]) => {
-    setQuestions(questions.map(q =>
-        q._id === questionId ? { ...q, [field]: value } : q
-    ));
+    setQuestions(questions.map(q => {
+      if (q._id !== questionId) return q;
+      if (isIFrameReadingActivity(q.type) && field !== 'type') return { ...q, [field]: value, correctAnswer: null };
+      if (isAudioNarrationActivity(q.type)) {
+        if (field === 'content' || field === 'type' || field === 'correctAnswer') return { ...q, correctAnswer: null };
+        return { ...q, [field]: value, correctAnswer: null };
+      }
+      if (field === 'type' && value === 'audio') return q;
+      return { ...q, [field]: value,
+        ...(field === 'content' && isTextActivity(q.type) ? { correctAnswer: textActivityAnswer(q.type, value as ExtendedQuestion['content']) } : {}) };
+    }));
   };
 
   // Multiple Choice specific editing functions

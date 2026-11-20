@@ -1,3 +1,6 @@
+import { assertSavedMaterialImageNative } from '../materialImageQuestionSavedNative.js';
+import { MATERIAL_IMAGE_REVIEW_POLICY_VERSION } from '../materialImageQuestionContracts.js';
+import { materializeMaterialImageForVersion } from './materialImageNativeAuthoring.js';
 import mongoose from 'mongoose';
 import Quiz from '../../models/Quiz.js';
 import Question from '../../models/Question.js';
@@ -13,6 +16,14 @@ import { withQuestionMutation } from '../questionPublication.js';
 import { digest, fail, stableId } from './authoringContracts.js';
 import { validateNativeSourceContract } from './nativeActivityAuthoring.js';
 import { validateAuthoringSourceContract } from './authoringSourceContract.js';
+import { mapH5PMediaPaths } from '../../utils/h5pMediaReferences.js';
+import { assertAudioNarrationNativeReference, materializeAudioNarrationForVersion } from './audioNarrationNativeAuthoring.js';
+import { assertIFrameTextNativeReference, materializeIFrameTextForVersion } from './iframeTextNativeAuthoring.js';
+import { assertPersistedIFrameTextAssets, buildIFrameTextDocument, materializeIFrameTextDocument, sameIFrameTextJSON } from '../iframeTextDocumentService.js';
+import { AR_SCAVENGER_LIBRARY } from '../arScavengerActivityContracts.js';
+import { readOwnedArScavenger, assertArScavengerNativeReference, materializeArScavengerForVersion,
+  buildArNativeAssetContract, assertArNativeAssetContract } from './arScavengerNativeAuthoring.js';
+import { materializeArScavengerDocument, assertPersistedArScavengerDocument, arNativeDigest } from '../arScavengerDocumentService.js';
 
 const plain = value => JSON.parse(JSON.stringify(value));
 // Compare every field this workflow may replace, not merely the H5P-rendered
@@ -45,29 +56,151 @@ export async function readNative(contentId, owner) {
 // Preserve all native fields and subContentIds while redirecting only verified
 // media references to Lumi's copy-from-content mechanism.
 export function copyMediaReferences(parameters, media) {
-  if (Array.isArray(parameters)) return parameters.map(value => copyMediaReferences(value, media));
-  if (!parameters || typeof parameters !== 'object') return parameters;
-  return Object.fromEntries(Object.entries(parameters).map(([key, value]) => [key,
-    key === 'path' && media.has(value) ? media.get(value).path : copyMediaReferences(value, media)]));
+  return mapH5PMediaPaths(parameters, path => media.get(path)?.path);
 }
 
 export async function cloneDocument(contentId, owner, parameters, metadata) {
   const native = await readNative(contentId, owner);
   const params = parameters ?? native.params.params;
+  if (native.library === AR_SCAVENGER_LIBRARY) {
+    const source = await readOwnedArScavenger({ owner: String(owner), contentId, parameters: params, metadata: metadata ?? native.params.metadata });
+    return materializeArScavengerDocument(source.document, { readAsset: filename => source.files.get(filename) });
+  }
+  const containsAR = value => Array.isArray(value) ? value.some(containsAR) : value && typeof value === 'object'
+    && (value.library === AR_SCAVENGER_LIBRARY || Object.entries(value).some(([key, child]) => !['metadata', 'copyright'].includes(key) && containsAR(child)));
+  if (containsAR(params)) fail('Copy AR Scavenger as a standalone saved activity so its complete model resource closure can be preserved.', 422, 'AUTHORING_AR_CONTAINER');
+  const explicitRemoteSource = value => {
+    if (typeof value !== 'string' || !/^https?:\/\//iu.test(value)) return false;
+    try { const url = new URL(value); return ['http:', 'https:'].includes(url.protocol) && Boolean(url.hostname); } catch { return false; }
+  };
+  const localIFrame = (library, parameters) => library === 'H5P.IFrameEmbed 1.0' && !explicitRemoteSource(parameters?.source);
+  const containsLocalIFrame = value => Array.isArray(value) ? value.some(containsLocalIFrame)
+    : value && typeof value === 'object' && (localIFrame(value.library, value.params)
+      || Object.entries(value).some(([key, child]) => !['metadata', 'copyright'].includes(key) && containsLocalIFrame(child)));
+  if (localIFrame(native.library, params) || containsLocalIFrame(params)) {
+    fail('Create a new plain reading activity. Copying or restoring this iframe version is not supported yet.', 422, 'AUTHORING_IFRAME_TEXT_CLONE_UNSUPPORTED');
+  }
   const media = collectTemplateMedia(native.library, params, getStudioCatalog().libraries, contentId);
   return { library: native.library, parameters: copyMediaReferences(params, media),
     metadata: metadata || native.params.metadata };
 }
 
+/** Reuse and Accept must validate the actual owned SDK resource, not merely a
+ * generation checkpoint left before an interrupted version write. */
+export async function assertSavedIFrameTextVersion({ session, contract, contentId, assertActive = async () => {} }) {
+  await assertActive();
+  const reference = assertIFrameTextNativeReference({ session, contract });
+  const owned = async () => {
+    const record = await H5PContent.findOne({ lumiContentId: contentId, owner: session.owner, authoringSessionId: session._id });
+    if (!record || String(record.owner) !== String(session.owner) || record.lumiContentId !== contentId
+      || String(record.authoringSessionId) !== String(session._id)) fail('The saved reading is no longer available in this workspace.', 409, 'AUTHORING_IFRAME_TEXT_CONTRACT');
+  };
+  await owned();
+  const editor = getEditor();
+  if (!editor) fail('The H5P runtime is starting. Retry to verify the saved reading.', 503);
+  const expected = materializeIFrameTextDocument(buildIFrameTextDocument({ content: reference.questionData.content }));
+  const before = await editor.getContent(contentId, getSystemUser());
+  await assertPersistedIFrameTextAssets(editor, contentId, expected, getSystemUser());
+  const after = await editor.getContent(contentId, getSystemUser());
+  if (before?.library !== expected.library || after?.library !== expected.library
+    || !sameIFrameTextJSON(before.params?.params, expected.parameters) || !sameIFrameTextJSON(after.params, before.params)) {
+    fail('The saved reading changed after review. Request a new proposal.', 409, 'AUTHORING_IFRAME_TEXT_CONTRACT');
+  }
+  await owned(); await assertActive();
+}
+
+export async function assertSavedArScavengerVersion({ session, assetContract, sourceContract, contentId, assertActive = async () => {} }) {
+  await assertActive();
+  const expected = assertArNativeAssetContract({ session, contract: assetContract });
+  if (sourceContract) {
+    const generated = assertArScavengerNativeReference({ session, contract: sourceContract });
+    if (arNativeDigest(generated.document) !== arNativeDigest(expected)) fail('The AR version asset checkpoint differs from its reviewed candidate.', 409, 'AUTHORING_AR_CONTRACT');
+  }
+  const owned = async () => {
+    const record = await H5PContent.findOne({ lumiContentId: contentId, owner: session.owner, authoringSessionId: session._id });
+    if (!record || String(record.owner) !== String(session.owner) || record.lumiContentId !== contentId
+      || String(record.authoringSessionId) !== String(session._id)) fail('The saved AR version is unavailable in this workspace.', 409, 'AUTHORING_AR_CONTRACT');
+  };
+  await owned();
+  const editor = getEditor(); if (!editor) fail('The H5P runtime is starting. Retry to verify AR resources.', 503);
+  await assertPersistedArScavengerDocument(editor, contentId, expected, getSystemUser());
+  await owned(); await assertActive();
+}
+
 export async function createVersion({ session, run, snapshot, document, title, summary, changes = [],
-  representation = 'course-linked', restoredFromId, sourceFingerprint, reviewSummary, sourceReferences, nativeSourceContract, authoringSourceContract, teachingBrief, nativeTeachingSources, assertActive = async () => {} }) {
+  representation = 'course-linked', restoredFromId, sourceFingerprint, reviewSummary, sourceReferences, nativeSourceContract, nativeAssetContract, authoringSourceContract, teachingBrief, nativeTeachingSources, assertActive = async () => {} }) {
+  const generatedMaterialImage = Boolean(document?.packaging?.materialImageQuestion || nativeSourceContract?.materialImageQuestion);
+  if (generatedMaterialImage && (nativeSourceContract?.reviewPolicyVersion !== MATERIAL_IMAGE_REVIEW_POLICY_VERSION
+    || nativeSourceContract.materialImageQuestion?.question?.reviewSummary?.policyVersion !== MATERIAL_IMAGE_REVIEW_POLICY_VERSION)) {
+    fail('Create a new image proposal with the current option-feedback review before saving a candidate.', 409, 'AUTHORING_CONTRACT_CHANGED');
+  }
   if (representation === 'course-linked' && authoringSourceContract) {
     await validateAuthoringSourceContract({ session, contract: authoringSourceContract, guard: assertActive });
   }
+  const generatedAudio = Boolean(document?.packaging?.generatedAudio || nativeSourceContract?.audioNarration);
+  const generatedIFrame = Boolean(document?.packaging?.iframeText || nativeSourceContract?.iframeText);
+  const arDocument = document?.library === AR_SCAVENGER_LIBRARY;
+  const generatedAR = Boolean(nativeSourceContract?.arScavenger);
+  if (generatedAR && !arDocument) fail('Keep the exact standalone reviewed AR document.', 409, 'AUTHORING_AR_CONTRACT');
+  if (arDocument) {
+    if (representation !== 'native-fork') fail('AR Scavenger requires its standalone native version.', 409, 'AUTHORING_AR_CONTRACT');
+    const derived = buildArNativeAssetContract({ session, document });
+    if (nativeAssetContract && arNativeDigest(nativeAssetContract) !== arNativeDigest(derived)) fail('The AR resource checkpoint changed.', 409, 'AUTHORING_AR_CONTRACT');
+    nativeAssetContract = derived;
+  }
+  const fresh = async () => {
+    await assertActive();
+    if (generatedMaterialImage) {
+      if (representation !== 'native-fork') fail('A visual candidate requires its owned native source contract.', 409, 'AUTHORING_CONTRACT_CHANGED');
+      await validateNativeSourceContract({ session, contract: nativeSourceContract });
+      await assertActive();
+    }
+    if (generatedAudio) {
+      if (representation !== 'native-fork') fail('Generated native audio requires its owned authoring contract.', 409, 'AUTHORING_AUDIO_CONTRACT');
+      assertAudioNarrationNativeReference({ session, contract: nativeSourceContract, document });
+      await validateNativeSourceContract({ session, contract: nativeSourceContract });
+      await assertActive();
+    }
+    if (generatedIFrame) {
+      if (representation !== 'native-fork') fail('Generated native reading requires its owned authoring contract.', 409, 'AUTHORING_IFRAME_TEXT_CONTRACT');
+      assertIFrameTextNativeReference({ session, contract: nativeSourceContract, document });
+      await validateNativeSourceContract({ session, contract: nativeSourceContract });
+      await assertActive();
+    }
+    if (generatedAR) {
+      assertArScavengerNativeReference({ session, contract: nativeSourceContract, document });
+      await validateNativeSourceContract({ session, contract: nativeSourceContract, guard: assertActive });
+      await assertActive();
+    }
+  };
+  if (generatedMaterialImage || generatedAudio || generatedIFrame || arDocument || generatedAR) await fresh();
   await Promise.all([AuthoringVersion.init(), H5PContent.init()]);
   const previous = await AuthoringVersion.findOne({ owner: session.owner, runId: run._id });
-  if (previous) return previous;
+  const verifyPrevious = async value => {
+    if (generatedMaterialImage) {
+      if (String(value.owner) !== String(session.owner) || String(value.sessionId) !== String(session._id) || value.representation !== 'native-fork' || digest(value.nativeSourceContract) !== digest(nativeSourceContract)) fail('The saved visual candidate changed.', 409, 'AUTHORING_CONTRACT_CHANGED');
+      const actual = await assertSavedMaterialImageNative({ session, contract: nativeSourceContract, contentId: value.contentId, assertActive });
+      if (!value.nativeAssetContract || digest(actual) !== digest(value.nativeAssetContract)) fail('The saved visual resource changed.', 409, 'AUTHORING_CONTRACT_CHANGED');
+      await fresh();
+    }
+    if (arDocument || generatedAR) {
+      if (String(value.owner) !== String(session.owner) || String(value.sessionId) !== String(session._id) || value.library !== AR_SCAVENGER_LIBRARY
+        || value.representation !== 'native-fork' || arNativeDigest(value.nativeAssetContract) !== arNativeDigest(nativeAssetContract)
+        || generatedAR && arNativeDigest(value.nativeSourceContract) !== arNativeDigest(nativeSourceContract)) fail('The saved AR version changed.', 409, 'AUTHORING_AR_CONTRACT');
+      await fresh(); await assertSavedArScavengerVersion({ session, assetContract: nativeAssetContract,
+        ...(generatedAR ? { sourceContract: nativeSourceContract } : {}), contentId: value.contentId, assertActive }); await fresh();
+    }
+    if (!generatedIFrame) return;
+    if (String(value.owner) !== String(session.owner) || String(value.sessionId) !== String(session._id)
+      || value.library !== document.library || value.representation !== 'native-fork'
+      || !sameIFrameTextJSON(value.nativeSourceContract, nativeSourceContract)) fail('The saved reading version changed.', 409, 'AUTHORING_IFRAME_TEXT_CONTRACT');
+    await fresh();
+    await assertSavedIFrameTextVersion({ session, contract: nativeSourceContract, contentId: value.contentId, assertActive });
+    await fresh();
+  };
+  if (previous) { await verifyPrevious(previous); return previous; }
   const operation = `authoring-${run._id}`;
+  let versionLibrary = document?.library;
   let content = await H5PContent.findOne({ owner: session.owner, authoringOperation: operation });
   if (!content) {
     const parent = session.currentVersionId ? await AuthoringVersion.findOne({ _id: session.currentVersionId, owner: session.owner }) : null;
@@ -75,15 +208,24 @@ export async function createVersion({ session, run, snapshot, document, title, s
     // Preserve the source revision supplied by the course reader. Native forks
     // inherit provenance; publishing a linked version refreshes it afterward.
     const sourceRevision = sourceFingerprint || parentContent?.sourceFingerprint;
-    const native = document || await buildNativeH5PDocument(snapshot, { containerMode: 'column' });
+    let native = document || await buildNativeH5PDocument(snapshot, { containerMode: 'column',
+      mediaOwner: String(session.owner), mediaQuizId: String(session.quizId) });
+    if (generatedMaterialImage) native = await materializeMaterialImageForVersion({ document: native, session, contract: nativeSourceContract, fresh });
+    if (generatedAudio) native = await materializeAudioNarrationForVersion({ document: native, session, contract: nativeSourceContract, fresh });
+    if (generatedIFrame) native = await materializeIFrameTextForVersion({ document: native, session, contract: nativeSourceContract, fresh });
+    if (generatedAR) native = await materializeArScavengerForVersion({ document: native, session, contract: nativeSourceContract, fresh });
+    versionLibrary = native.library;
     const editor = getEditor();
     if (!editor) fail('The H5P runtime is starting. Retry to prepare the saved content.', 503);
-    await assertActive();
+    await fresh();
     const expectedMedia = studioMediaPaths(native.parameters).length;
     const saved = await saveNativeH5PDocumentAndRecord({ editor, document: native,
       user: toLumiUser({ id: String(session.owner) }), cleanupUser: getSystemUser(),
+      ...(generatedMaterialImage || generatedIFrame || arDocument ? { assertActive: fresh } : {}),
       createRecord: async result => {
-        await assertActive();
+        await fresh();
+        if (generatedIFrame) await assertPersistedIFrameTextAssets(editor, result.id, native, getSystemUser());
+        if (arDocument) await assertPersistedArScavengerDocument(editor, result.id, native, getSystemUser());
         // Check copied files before the unique receipt becomes discoverable.
         const persisted = await editor.getContent(result.id, getSystemUser());
         const paths = studioMediaPaths(persisted.params.params);
@@ -103,19 +245,35 @@ export async function createVersion({ session, run, snapshot, document, title, s
     content = saved.record;
     finalizeContentOwnership(saved.result.id);
   }
-  await assertActive();
+  await fresh();
+  if (generatedMaterialImage) {
+    const actual = await assertSavedMaterialImageNative({ session, contract: nativeSourceContract, contentId: content.lumiContentId, assertActive });
+    if (nativeAssetContract && digest(actual) !== digest(nativeAssetContract)) fail('The saved visual image changed.', 409, 'AUTHORING_CONTRACT_CHANGED');
+    nativeAssetContract = actual;
+    await fresh();
+  }
+  if (generatedIFrame) {
+    await assertSavedIFrameTextVersion({ session, contract: nativeSourceContract, contentId: content.lumiContentId, assertActive });
+    await fresh();
+  }
+  if (arDocument || generatedAR) {
+    await assertSavedArScavengerVersion({ session, assetContract: nativeAssetContract,
+      ...(generatedAR ? { sourceContract: nativeSourceContract } : {}), contentId: content.lumiContentId, assertActive });
+    await fresh();
+  }
   const reserved = await AuthoringSession.findOneAndUpdate({ _id: session._id, owner: session.owner },
     { $inc: { versionCounter: 1 } }, { new: true });
   if (!reserved) fail('Task no longer available.', 404);
   try {
     return await AuthoringVersion.create({ owner: session.owner, sessionId: session._id, runId: run._id,
       number: reserved.versionCounter, parentId: session.currentVersionId, restoredFromId,
-      title: title || content.title, summary, changes, representation, snapshot, reviewSummary, sourceReferences, nativeSourceContract, authoringSourceContract, teachingBrief, nativeTeachingSources,
+      title: title || content.title, library: versionLibrary, summary, changes, representation, snapshot, reviewSummary, sourceReferences, nativeSourceContract, nativeAssetContract, authoringSourceContract, teachingBrief, nativeTeachingSources,
       fingerprint: snapshot ? courseFingerprint(snapshot) : digest(document), contentId: content.lumiContentId });
   } catch (error) {
     if (error.code !== 11000) throw error;
     const recovered = await AuthoringVersion.findOne({ owner: session.owner, runId: run._id });
     if (!recovered) throw error;
+    await verifyPrevious(recovered);
     return recovered;
   }
 }
@@ -196,6 +354,34 @@ export async function publishCourseVersion(session, version, assertActive) {
 }
 
 export async function acceptVersion(session, version, run, assertActive) {
+  const generatedMaterialImage = Boolean(version.nativeSourceContract?.materialImageQuestion);
+  if (generatedMaterialImage && (version.nativeSourceContract.reviewPolicyVersion !== MATERIAL_IMAGE_REVIEW_POLICY_VERSION
+    || version.nativeSourceContract.materialImageQuestion.question?.reviewSummary?.policyVersion !== MATERIAL_IMAGE_REVIEW_POLICY_VERSION)) {
+    fail('Create a new image proposal with the current option-feedback review before accepting it.', 409, 'AUTHORING_CONTRACT_CHANGED');
+  }
+  const arVersion = version.library === AR_SCAVENGER_LIBRARY || Boolean(version.nativeSourceContract?.arScavenger);
+  if (arVersion) {
+    if (String(version.owner) !== String(session.owner) || String(version.sessionId) !== String(session._id) || version.representation !== 'native-fork') fail('The owned AR version changed.', 409, 'AUTHORING_AR_CONTRACT');
+    if (version.nativeSourceContract?.arScavenger
+      && arNativeDigest(version.reviewSummary) !== arNativeDigest(version.nativeSourceContract.arScavenger.reviewSummary)) fail('The AR candidate review changed.', 409, 'AUTHORING_AR_CONTRACT');
+    await assertSavedArScavengerVersion({ session, assetContract: version.nativeAssetContract,
+      sourceContract: version.nativeSourceContract, contentId: version.contentId, assertActive });
+  }
+  if (generatedMaterialImage) {
+    if (String(version.owner) !== String(session.owner) || String(version.sessionId) !== String(session._id) || version.representation !== 'native-fork' || digest(version.reviewSummary) !== digest(version.nativeSourceContract.materialImageQuestion.question.reviewSummary)) fail('The proposed visual review changed.', 409, 'AUTHORING_CONTRACT_CHANGED');
+    const actual = await assertSavedMaterialImageNative({ session, contract: version.nativeSourceContract, contentId: version.contentId, assertActive });
+    if (!version.nativeAssetContract || digest(actual) !== digest(version.nativeAssetContract)) fail('The proposed visual activity changed its saved file or answers.', 409, 'AUTHORING_CONTRACT_CHANGED');
+  }
+  const generatedIFrame = Boolean(version.nativeSourceContract?.iframeText
+    || version.library === 'H5P.IFrameEmbed 1.0' && version.nativeSourceContract);
+  if (generatedIFrame) {
+    if (String(version.owner) !== String(session.owner) || String(version.sessionId) !== String(session._id)
+      || version.library !== 'H5P.IFrameEmbed 1.0' || version.representation !== 'native-fork'
+      || !sameIFrameTextJSON(version.reviewSummary, version.nativeSourceContract.iframeText.reviewSummary)) {
+      fail('The proposed reading version no longer matches its review.', 409, 'AUTHORING_IFRAME_TEXT_CONTRACT');
+    }
+    await assertSavedIFrameTextVersion({ session, contract: version.nativeSourceContract, contentId: version.contentId, assertActive });
+  }
   if (String(session.currentVersionId || '') === String(version._id)) return;
   if (String(version.parentId || '') !== String(session.currentVersionId || '')) fail('This proposal is based on an older version. Your current version was kept.');
   if (version.representation === 'course-linked' && version.authoringSourceContract) {
@@ -232,6 +418,13 @@ export async function acceptVersion(session, version, run, assertActive) {
       { $set: { sourceFingerprint: published.h5pFingerprint } });
   }
   await assertActive();
+  if (generatedMaterialImage) {
+    const actual = await assertSavedMaterialImageNative({ session, contract: version.nativeSourceContract, contentId: version.contentId, assertActive });
+    if (digest(actual) !== digest(version.nativeAssetContract)) fail('The visual activity changed before acceptance.', 409, 'AUTHORING_CONTRACT_CHANGED');
+  }
+  if (generatedIFrame) await assertSavedIFrameTextVersion({ session, contract: version.nativeSourceContract, contentId: version.contentId, assertActive });
+  if (arVersion) await assertSavedArScavengerVersion({ session, assetContract: version.nativeAssetContract,
+    sourceContract: version.nativeSourceContract, contentId: version.contentId, assertActive });
   const updated = await AuthoringSession.findOneAndUpdate({ _id: session._id, owner: session.owner,
     activeRunId: run._id, currentVersionId: session.currentVersionId || null }, {
     $set: { currentVersionId: version._id, candidateVersionId: null, status: 'ready',
@@ -261,11 +454,14 @@ export async function saveManualVersion(record, normalized, user) {
   const session = await AuthoringSession.findOne({ _id: record.authoringSessionId, owner });
   if (!session) fail('The activity workspace is no longer available.', 404);
   const base = await AuthoringVersion.findOne({ owner, sessionId: session._id, contentId: record.lumiContentId }).sort({ number: -1 });
+  if (base?.nativeSourceContract?.materialImageQuestion) fail('Create a new material-image activity to change its picture, question and answer with a new visual review. This saved candidate is preserved.', 422, 'MATERIAL_IMAGE_QUESTION_READ_ONLY');
   if (!base) fail('The saved activity version is not available.', 404);
   const operation = `manual-${digest({ base: String(base._id), normalized }).slice(0, 48)}`;
   let run = await AuthoringRun.findOne({ owner, requestId: operation });
   const recovered = run ? await AuthoringVersion.findOne({ owner, runId: run._id, state: 'accepted' }) : null;
   if (recovered) {
+    if (recovered.library === AR_SCAVENGER_LIBRARY) await assertSavedArScavengerVersion({ session,
+      assetContract: recovered.nativeAssetContract, sourceContract: recovered.nativeSourceContract, contentId: recovered.contentId });
     const content = await H5PContent.findOne({ owner, lumiContentId: recovered.contentId });
     const native = await readNative(recovered.contentId, owner);
     return { result: { id: recovered.contentId, metadata: native.params.metadata }, record: content };

@@ -1,3 +1,5 @@
+import { isIFrameReadingActivity } from './IFrameReadingFields';
+import { isOwnedMediaActivityType, ownedMediaActivityTextError, type OwnedMediaActivityType } from '../../constants/ownedMediaActivityTypes';
 import { lazy, Suspense, useState } from 'react';
 import { Edit, Trash2, Plus, EyeOff, Save, RotateCcw, Share2, X, ArrowUp, ArrowDown } from 'lucide-react';
 import { ExtendedQuestion } from './reviewTypes';
@@ -6,6 +8,16 @@ import BranchingScenarioTreeView from './BranchingScenarioTreeView';
 import SourceReferencePreviewModal from '../SourceReferencePreviewModal';
 import FeatureCoachmark from '../onboarding/FeatureCoachmark';
 import { CoverageMap, SourceReference } from '../../services/api';
+import { QUESTION_TYPES } from '../../constants/questionTypeCapabilities';
+import { isTextActivity, TextActivityContent, TextActivityFields, textActivityError } from './TextActivityFields';
+import { isSpeechActivity } from './SpeechActivityFields';
+import { isTextDataActivity } from './TextDataActivityFields';
+import { isPracticePresentationActivity } from './PracticePresentationFields';
+import { isAudioRecordingActivity } from './AudioRecordingFields';
+import { isTextDragDropActivity } from './TextDragDropFields';
+import MemoryGameContent from './MemoryGameContent';
+import { AudioNarrationFields } from './AudioNarrationFields';
+import { audioNarrationEditError, isAudioNarrationActivity } from './audioNarrationReview';
 
 const KnowledgeGraph = lazy(() => import('../KnowledgeGraph'));
 
@@ -86,9 +98,11 @@ const QuestionCard = ({
       <div className="question-header">
         <div className="question-meta">
           <span className="question-number">Q{index + 1}</span>
-          <span className="question-type">{question.type.replace('-', ' ')}</span>
+          <span className="question-type">{QUESTION_TYPES.find(type => type.value === question.type)?.label || question.type.replaceAll('-', ' ')}</span>
           <span className="question-difficulty">{question.difficulty}</span>
           <span className="question-lo">Order {question.order + 1}</span>
+          {question.generationMetadata?.qualityReview === 'ai-review-skipped' && <span className="question-lo">AI review skipped</span>}
+          {question.generationMetadata?.qualityReview === 'ai-review-flagged' && <span className="question-lo question-review-flag">Needs your review</span>}
         </div>
         <div className="question-actions">
           {onMove && (
@@ -133,10 +147,10 @@ const QuestionCard = ({
               <Share2 size={14} />
             </button>
           </FeatureCoachmark>
-          <button className="btn btn-ghost btn-sm" disabled={actionsDisabled} onClick={() => onRegenerate(question._id)} title="Regenerate question with custom prompt">
+          <button className="btn btn-ghost btn-sm" disabled={actionsDisabled || !!question.content?.materialImage} onClick={() => onRegenerate(question._id)} title={question.content?.materialImage ? "Generate a new visual question from the Blueprint to change the image and answer together" : "Regenerate question with custom prompt"}>
             <RotateCcw size={14} />
           </button>
-          <button className="btn btn-ghost btn-sm" disabled={actionsDisabled} onClick={() => onToggleEdit(question._id)} title={question.isEditing ? 'Cancel edit' : 'Edit question'}>
+          <button className="btn btn-ghost btn-sm" disabled={actionsDisabled || !!question.content?.materialImage} onClick={() => onToggleEdit(question._id)} title={question.content?.materialImage ? "Visual questions keep their reviewed image and answer together; generate a new question from the Blueprint" : question.isEditing ? 'Cancel edit' : 'Edit question'}>
             {question.isEditing ? <EyeOff size={14} /> : <Edit size={14} />}
           </button>
           <button className="btn btn-ghost btn-sm text-destructive" disabled={actionsDisabled} onClick={() => onDelete(question._id)} title="Delete question">
@@ -144,6 +158,14 @@ const QuestionCard = ({
           </button>
         </div>
       </div>
+
+      {question.generationMetadata?.qualityReview === 'ai-review-flagged' && !!question.generationMetadata.reviewFlags?.issues?.length && (
+        <details className="question-review-notes">
+          <summary>The AI check had doubts about this question. Review it before use.</summary>
+          <ul>{question.generationMetadata.reviewFlags.issues.map((issue, i) => <li key={i}>{issue}</li>)}</ul>
+          <p>Edit or regenerate it if you agree. AI notes can be wrong.</p>
+        </details>
+      )}
 
       {primaryReference && (
         <div className="question-source-references">
@@ -257,12 +279,14 @@ const QuestionCard = ({
         </section>
       )}
 
-      {question.isEditing ? (
+      {question.content?.materialImage && <p className="input-hint">This visual question keeps its reviewed image, options and answer together. To change them, generate a new question from the Blueprint with a material image.</p>}
+      {question.isEditing && !question.content?.materialImage ? (
         <div className="question-edit">
           <div className="edit-field">
             <label>{question.type === 'flashcard' ? 'Front side:' : 'Question:'}</label>
             <textarea
               className="textarea"
+              maxLength={isIFrameReadingActivity(question.type) || isAudioNarrationActivity(question.type) || isOwnedMediaActivityType(question.type) || isSpeechActivity(question.type) || isTextDataActivity(question.type) || isPracticePresentationActivity(question.type) || isAudioRecordingActivity(question.type) || isTextDragDropActivity(question.type) ? 2000 : undefined}
               value={question.type === 'flashcard' ? (question.content?.front || question.questionText) : question.questionText}
               onChange={(e) => {
                 if (question.type === 'flashcard') {
@@ -276,7 +300,11 @@ const QuestionCard = ({
             />
           </div>
 
-          {question.type === 'multiple-choice' && question.content?.options ? (
+          {isAudioNarrationActivity(question.type) ? <AudioNarrationFields content={question.content} isEditing onRegenerate={actionsDisabled ? undefined : () => onRegenerate(question._id)} /> : isOwnedMediaActivityType(question.type) ? <MemoryGameContent type={question.type as OwnedMediaActivityType} quizId={question.quiz} versionId={question.content?.nativeActivityVersionId} /> : isTextActivity(question.type) ? (
+            <TextActivityFields type={question.type} content={question.content || {}} onChange={content => {
+              updateQuestion(question._id, 'content', content);
+            }} />
+          ) : question.type === 'multiple-choice' && question.content?.options ? (
             <div className="edit-field">
               <label>Answer Options:</label>
               <div style={{ display: 'flex', gap: '16px', alignItems: 'center', marginBottom: '12px' }}>
@@ -564,13 +592,28 @@ const QuestionCard = ({
 
           <div className="edit-field">
             <label>Explanation (optional):</label>
-            <textarea className="textarea" value={question.explanation || ''} onChange={(e) => updateQuestion(question._id, 'explanation', e.target.value)} rows={2} />
+            <textarea aria-label="Explanation (optional)" className="textarea" maxLength={isIFrameReadingActivity(question.type) || isAudioNarrationActivity(question.type) || isOwnedMediaActivityType(question.type) || isPracticePresentationActivity(question.type) || isAudioRecordingActivity(question.type) || isTextDragDropActivity(question.type) ? 5000 : undefined} value={question.explanation || ''} onChange={(e) => updateQuestion(question._id, 'explanation', e.target.value)} rows={2} />
+            {isAudioNarrationActivity(question.type) && audioNarrationEditError(question.content, question.questionText, question.explanation) && <p className="input-hint" role="alert">{audioNarrationEditError(question.content, question.questionText, question.explanation)}</p>}
+            {isOwnedMediaActivityType(question.type) && ownedMediaActivityTextError(question.type, question.questionText, question.explanation, question.content?.nativeActivityVersionId) && <p role="status">{ownedMediaActivityTextError(question.type, question.questionText, question.explanation, question.content?.nativeActivityVersionId)}</p>}
+            {(isIFrameReadingActivity(question.type) || isPracticePresentationActivity(question.type) || isAudioRecordingActivity(question.type) || isTextDragDropActivity(question.type)) && textActivityError(question.type, question.content, question.questionText, question.explanation) && <p className="input-hint" role="status">{textActivityError(question.type, question.content, question.questionText, question.explanation)}</p>}
           </div>
 
           <div className="edit-actions">
-            <button className="btn btn-primary btn-sm" onClick={() => onSave(question._id)}><Save size={14} /> Save</button>
+            <button className="btn btn-primary btn-sm" disabled={actionsDisabled || (isAudioNarrationActivity(question.type) && !!audioNarrationEditError(question.content, question.questionText, question.explanation)) || (isOwnedMediaActivityType(question.type) && !!ownedMediaActivityTextError(question.type, question.questionText, question.explanation, question.content?.nativeActivityVersionId)) || (isTextActivity(question.type) && (!!textActivityError(question.type, question.content, question.questionText, question.explanation) || !question.questionText.trim()))} onClick={() => onSave(question._id)}><Save size={14} /> Save</button>
             <button className="btn btn-outline btn-sm" disabled={actionsDisabled} onClick={() => onToggleEdit(question._id)}>Cancel</button>
           </div>
+        </div>
+      ) : isAudioNarrationActivity(question.type) ? <div className="question-display"><div className="question-text">{question.questionText}</div>
+        <AudioNarrationFields content={question.content} />
+        {question.explanation && <div className="question-explanation"><strong>Explanation:</strong> {question.explanation}</div>}
+      </div> : isOwnedMediaActivityType(question.type) ? <div className="question-display"><div className="question-text">{question.questionText}</div>
+        <MemoryGameContent type={question.type as OwnedMediaActivityType} quizId={question.quiz} versionId={question.content?.nativeActivityVersionId} />
+        {question.explanation && <div className="question-explanation"><strong>Explanation:</strong> {question.explanation}</div>}
+      </div> : isTextActivity(question.type) ? (
+        <div className="question-display">
+          <div className="question-text">{question.questionText}</div>
+          <TextActivityContent type={question.type} content={question.content} />
+          {question.explanation && <div className="question-explanation"><strong>Explanation:</strong> {question.explanation}</div>}
         </div>
       ) : question.type === 'summary' ? (
         <div className="question-display">
@@ -637,6 +680,11 @@ const QuestionCard = ({
         </div>
       ) : question.type === 'multiple-choice' && question.content?.options ? (
         <div className="question-display">
+          {question.content.materialImage && <figure>
+            <img src={`/api/create/questions/${encodeURIComponent(question._id)}/material-image`} alt={question.content.materialImage.alt}
+              style={{ maxWidth: '100%', maxHeight: 560, objectFit: 'contain' }} />
+            <figcaption>Image from the uploaded material · AI visual question</figcaption>
+          </figure>}
           <div className="question-text">{question.questionText}</div>
           <div className="question-answer">
             <strong>Answer Mode:</strong> {multipleChoiceSelectionMode === 'multiple' ? 'Multiple answers' : 'Single answer'}

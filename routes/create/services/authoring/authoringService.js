@@ -1,3 +1,7 @@
+import { ownerImageDescriptionVersionSummary } from './ownedImageDescriptionVersionSummary.js';
+import { ownerAudioNarrationVersionSummary } from './audioNarrationVersionSummary.js';
+import { ownerIFrameTextVersionSummary } from './iframeTextVersionSummary.js';
+import { ownerArScavengerVersionSummary } from './arScavengerVersionSummary.js';
 import { updateTeachingRequirements, reconcileQuestionCount } from './teachingRequirements.js';
 import { authoringOperation, withAuthoringOperations } from './authoringOperations.js';
 import { readAuthoringTokenUsage, summarizeModelTokenReceipts } from './authoringTokenUsage.js';
@@ -9,7 +13,7 @@ import { authoringMaterialExcluded, rebaseAuthoringTaskContext, loadAuthoringTas
 import { proposeNativeActivityPlan, proposeNativeActivityRevision, buildNativeActivityCandidate, validateNativeSourceContract, nativeActivityInputHash } from './nativeActivityAuthoring.js';
 import { queueAuthoringMessage, promoteAuthoringMessages } from './authoringQueue.js';
 import { validateAuthoringSourceContract } from './authoringSourceContract.js';
-import { authoringWorkflowForRequest, automaticContinuationDecision } from './authoringContinuation.js';
+import { isInstructorHold, authoringWorkflowForRequest, automaticContinuationDecision } from './authoringContinuation.js';
 import { canonicalClarificationAnswers } from './authoringClarificationAnswers.js';
 import { sampleRequirementMaterials } from './authoringRequirementSources.js';
 import { nativeReviewFailureMessage } from './nativeReviewFailureMessage.js';
@@ -19,6 +23,7 @@ import { reviseNativeTeachingObjectives, replaceNativeLearningGoals } from './na
 import { assessAuthoringRequirements, effectiveTeachingBrief } from './authoringRequirements.js';
 import crypto from 'node:crypto';
 import { assistantRecoveryMessage, canReviseAssistantPlan } from './assistantRecovery.js';
+import { describeModelFailure } from './authoringModelRetry.js';
 import mongoose from 'mongoose';
 import { AuthoringSession as Session, AuthoringMessage as Message, AuthoringRun as Run, AuthoringVersion as Version } from '../../models/StudioAuthoring.js';
 import Folder from '../../models/Folder.js';
@@ -29,6 +34,7 @@ import { proposeAssistantPlan, proposeAssistantObjectives, buildAssistantContext
 import { isMaterialReady } from '../../utils/generationReadiness.js';
 import Quiz from '../../models/Quiz.js';
 import { acceptVersion, createVersion, readCourseSnapshot, readNative, cloneDocument } from './artifactVersionService.js';
+import { adoptNativeTemplate } from './nativeTemplateAdoption.js';
 import { digest, stableId, fail, objectId, requestId, validateCommand, validateObjectiveEdits, parseDecision, versionSummary } from './authoringContracts.js';
 
 const LEASE_MS = 90_000;
@@ -59,8 +65,14 @@ export async function ownedSession(owner, id) {
   if (!session || !await Folder.exists({ _id: session.courseId, instructor: owner })) fail('Task not found.', 404);
   return session;
 }
-const say = (session, key, role, text, runId, clarification = []) => Message.updateOne({ sessionId: session._id, key }, {
-  $setOnInsert: { owner: session.owner, sessionId: session._id, key, role, text, runId, clarification }
+// OpenAI and OpenAI-compatible providers accept native function tools; other
+// providers keep the JSON text decision protocol.
+async function supportsNativeAgentTools(owner) {
+  try { return (await (await import('../llmService.js')).default.resolveUserLLMConfig(owner))?.provider === 'openai'; }
+  catch { return false; }
+}
+const say = (session, key, role, text, runId, clarification = [], suggestedMode) => Message.updateOne({ sessionId: session._id, key }, {
+  $setOnInsert: { owner: session.owner, sessionId: session._id, key, role, text, runId, clarification, ...(suggestedMode ? { suggestedMode } : {}) }
 }, { upsert: true });
 
 export async function readAuthoringSession(owner, id, attempt = 0) {
@@ -96,6 +108,14 @@ export async function readAuthoringSession(owner, id, attempt = 0) {
   // failure must never replace the error of a later, unrelated execution.
   const currentNativeError = run?.status === 'failed' && run.result?.nativeActivity?.failure
     && run.errorCode === nativeFailure?.code && nativeDiagnosis;
+  // Audio summaries verify bounded saved WAV bytes. Read versions in sequence
+  // so a long history cannot open all of its private assets concurrently.
+  const summaries = [];
+  for (const version of versions) summaries.push({ ...versionSummary(version),
+    ...await ownerImageDescriptionVersionSummary(version, owner),
+    ...await ownerAudioNarrationVersionSummary(version, owner),
+    ...await ownerIFrameTextVersionSummary(version, owner),
+    ...await ownerArScavengerVersionSummary(version, owner) });
   return { id: String(session._id), title: session.title, courseId: String(session.courseId),
     quizId: session.quizId ? String(session.quizId) : null, materialIds: session.materialIds.map(String), objectiveIds: (session.objectiveIds || []).map(String), contextCourse: session.contextCourse === true,
     teachingRequirements: session.teachingRequirements, teachingBrief: assistant?.teachingBrief || session.teachingBrief || null,
@@ -104,7 +124,11 @@ export async function readAuthoringSession(owner, id, attempt = 0) {
     nativePlan: session.nativePlan ? { version: session.nativePlan.version,
       revision: session.nativePlan.revision, status: session.nativePlan.status, library: session.nativePlan.library,
       title: session.nativePlan.title, brief: session.nativePlan.brief, materialIds: session.nativePlan.materialIds,
-      objectiveIds: session.nativePlan.objectiveIds } : null,
+      objectiveIds: session.nativePlan.objectiveIds,
+      ...(session.nativePlan.materialImage && { materialImage: Object.fromEntries(
+        ['materialId', 'imageId', 'sha256', 'materialName', 'sourceKind', 'pageNumber', 'docxImageIndex']
+          .filter(key => session.nativePlan.materialImage[key] !== undefined)
+          .map(key => [key, session.nativePlan.materialImage[key]])) }) } : null,
     nativeGeneration: nativeState ? { phase: nativeState.phase, failure: nativeFailure ? { ...nativeFailure,
       message: nativeDiagnosis || nativeFailure.message } : null } : null,
     operations: pastRuns.flatMap(r => r.operations || []).sort((a, b) => +a.startedAt - +b.startedAt).slice(-200),
@@ -112,8 +136,8 @@ export async function readAuthoringSession(owner, id, attempt = 0) {
     queuedMessages: queued.reverse().map(r => ({ id: String(r._id), text: r.input.text, createdAt: r.createdAt, status: r.status === 'waiting' ? 'running' : r.status === 'interrupted' ? 'failed' : r.status })),
     status: session.status, error: currentNativeError || session.error || '', currentVersionId: session.currentVersionId ? String(session.currentVersionId) : null,
     candidateVersionId: session.candidateVersionId ? String(session.candidateVersionId) : null,
-    messages: messages.reverse().map(m => ({ id: String(m._id), role: m.role, text: m.text, clarification: m.clarification || [], createdAt: m.createdAt })),
-    versions: versions.map(versionSummary), assistant, tokenUsage: tokenUsage.task,
+    messages: messages.reverse().map(m => ({ id: String(m._id), role: m.role, text: m.text, clarification: m.clarification || [], ...(m.suggestedMode ? { suggestedMode: m.suggestedMode } : {}), createdAt: m.createdAt })),
+    versions: summaries, assistant, tokenUsage: tokenUsage.task,
     taskSteps: pastRuns.flatMap(entry => (entry.steps || []).map(step => ({ name: step.name, createdAt: step.createdAt })))
       .sort((a, b) => +a.createdAt - +b.createdAt).slice(-100),
     run: run ? { id: String(run._id), status: run.status, checkpoint: run.checkpoint, steps: run.steps || [], error: currentNativeError || run.error, createdAt: run.createdAt, startedAt: run.startedAt, updatedAt: run.updatedAt,
@@ -140,10 +164,12 @@ export async function createAuthoringSession(owner, body) {
   const instructions = body.instructions?.trim() || (body.mode === 'explore'
     ? 'Explore teaching approaches using the attached context. Discuss possibilities and wait for an explicit request before building an activity.'
     : 'Propose learning objectives and an editable teaching plan from the attached context. Ask about missing teaching requirements.');
-  const workflow = authoringWorkflowForRequest(null, instructions, body.requestId);
+  // Build activity works autonomously through to checked questions.
+  const workflow = authoringWorkflowForRequest(null, instructions, body.requestId, { autonomous: (body.mode || 'build') === 'build' && !!body.instructions?.trim() });
   const input = { courseId: String(course._id), quizId: body.quizId || null, materialIds: materials.map(m => String(m._id)).sort(),
     objectiveIds: resolved.objectives.map(lo => String(lo._id)).sort(), contextCourse: body.contextCourse === true,
-    instructions, autoApprove: workflow.autoContinue, workflow, mode: body.mode || 'build' };
+    instructions, autoApprove: workflow.autoContinue, workflow, mode: body.mode || 'build',
+    ...(body.templateContentId !== undefined && { templateContentId: body.templateContentId }) };
   const hash = digest(input);
   let session = await Session.findOne({ owner, requestId: body.requestId });
   const { workflow: _workflow, ...legacyInput } = input;
@@ -161,6 +187,15 @@ export async function createAuthoringSession(owner, body) {
     }
   }
   await say(session, 'initial', 'user', instructions);
+  if (body.templateContentId !== undefined) {
+    const adopted = await adoptNativeTemplate({ session, owner, contentId: body.templateContentId });
+    await say(session, 'template-adopted', 'assistant', adopted.library === 'H5P.ImageHotspotQuestion 1.8'
+      ? 'Your saved Find the Hotspot activity was copied into this task. Its background, teacher-defined target, regions, feedback, settings and licenses are preserved. Attach processed course materials and ask to revise only the existing task instructions while keeping the same teacher target. AI does not inspect the image or certify its visual answer. Review the proposed version before accepting it.'
+      : adopted.library === 'H5P.Dictation 1.3'
+      ? 'Your saved Dictation activity was copied into this task. Its recordings, transcription answers, sentence descriptions, feedback, settings and licenses are preserved. Attach processed course materials and ask to revise only the existing listening task instructions. AI does not listen to the audio or certify its teacher transcription key. Review the proposed version before accepting it.'
+      : 'Your saved activity was copied into this task. Its media, associations, settings and licenses are preserved. Attach processed course materials and ask to revise its supported existing text. AI does not inspect images. Review the proposed version before accepting it.');
+    return readAuthoringSession(owner, String(session._id));
+  }
   if (!session.activeRunId && session.status === 'waiting_for_materials') {
     await enqueue(session, 'create', { requestId: body.requestId, revision: session.revision });
   }
@@ -304,15 +339,19 @@ async function perform(run, session, guard, checkpoint, signal) {
   const user = userFor(owner);
   const id = String(session._id);
   const patch = async values => { await guard(); return Session.updateOne({ _id: session._id, activeRunId: run._id }, { $set: values }); };
-  const message = async (text, clarification = []) => { await guard(); return say(session, `result-${run._id}`, 'assistant', text, run._id, clarification); };
+  const message = async (text, clarification = [], suggestedMode) => { await guard(); return say(session, `result-${run._id}`, 'assistant', text, run._id, clarification, suggestedMode); };
   const current = session.currentVersionId ? await Version.findOne({ _id: session.currentVersionId, owner, sessionId: session._id }) : null;
   if (run.kind === 'message') {
     const spec = updateTeachingRequirements(session.teachingRequirements, run.input.text, run.input.requestId);
+    const mode = authoringModeForRequest(session.mode, run.input.text, run.input.mode);
+    // Before the first version, Build activity works autonomously; revisions
+    // keep autonomy (applied directly, restorable from history) below.
     const workflow = authoringWorkflowForRequest(session.workflow, run.input.text, run.input.requestId,
-      { clarification: !!run.input.clarificationAnswers });
+      { clarification: !!run.input.clarificationAnswers, autonomous: mode === 'build' && !current });
+    // Revisions of an autonomous task stay autonomous unless the instructor asks to hold.
+    if (current && mode === 'build' && session.workflow?.autonomous === true && !isInstructorHold(run.input.text)) workflow.autonomous = true;
     await patch({ teachingRequirements: spec, workflow, autoApprove: workflow.autoContinue });
     Object.assign(session, { teachingRequirements: spec, workflow, autoApprove: workflow.autoContinue });
-    const mode = authoringModeForRequest(session.mode, run.input.text, run.input.mode);
     if (mode !== session.mode) { await patch({ mode }); session.mode = mode; }
   }
   if (run.kind === 'message' && run.input.context && run.checkpoint === 'start') {
@@ -397,7 +436,20 @@ async function perform(run, session, guard, checkpoint, signal) {
       await patch({ taskContext }); session.taskContext = taskContext;
     }
     await checkpoint('clarify_requirements');
-    const assessment = session.workflow?.target !== 'objectives' && session.teachingRequirements?.countIssue ? { ready: false, reply: session.teachingRequirements.countIssue, clarification: [{ question: 'How many questions should this activity contain?', options: ['5 questions', '10 questions', '15 questions'] }] } : await authoringOperation('clarify_requirements', 'Check teaching requirements', () => assessAuthoringRequirements({ instructions: brief, materials, materialSamples, userId: owner, signal, workflowTarget: session.workflow?.target }));
+    // An autonomous build never stops to ask: an ambiguous count lets the plan
+    // recommend one, and missing details use labelled defaults in the plan.
+    const autonomous = session.workflow?.autonomous === true && session.mode !== 'explore';
+    if (autonomous && session.teachingRequirements?.countIssue) {
+      const { countIssue: _ignored, ...withoutIssue } = session.teachingRequirements;
+      session.teachingRequirements = withoutIssue;
+    }
+    const assess = () => authoringOperation('clarify_requirements', 'Check teaching requirements', () => assessAuthoringRequirements({ instructions: brief, materials, materialSamples, userId: owner, signal, workflowTarget: session.workflow?.target }));
+    let assessment = session.workflow?.target !== 'objectives' && session.teachingRequirements?.countIssue ? { ready: false, reply: session.teachingRequirements.countIssue, clarification: [{ question: 'How many questions should this activity contain?', options: ['5 questions', '10 questions', '15 questions'] }] }
+      // An autonomous build never stops on this check, so it is not purchased;
+      // the agent already recorded quoted requirements and the plan states defaults.
+      : autonomous ? { ready: true, reply: '', clarification: [] }
+      : await assess();
+    if (autonomous && !assessment.ready) assessment = { ...assessment, ready: true, clarification: [] };
     const spec = updateTeachingRequirements(session.teachingRequirements, latestAnswer || session.instructions, run.input?.requestId || run.requestId, assessment.requirements, assessment.clarification.map(q => q.question));
     await guard();
     await patch({ teachingRequirements: spec, requirementAnswers: answers, requirementsReady: assessment.ready, error: '',
@@ -531,7 +583,7 @@ async function perform(run, session, guard, checkpoint, signal) {
       const saved = await savedNativeActivity(session, owner);
       session.nativeFailure = saved?.failure || null;
     }
-    const decision = await runAuthoringAgent({ session, run, latestRequest: latest, history, userId: owner, signal, guard, checkpoint,
+    const decision = await runAuthoringAgent({ session, run, latestRequest: latest, history, userId: owner, signal, guard, checkpoint, nativeTools: await supportsNativeAgentTools(owner),
       current: null, assistant: null, allowedQuestionTypes: getAssistantQuestionTypes().map(type => type.questionType) });
     const spec = updateTeachingRequirements(session.teachingRequirements, latest, run.input?.requestId || run.requestId,
       decision.requirements, decision.clarification?.map(item => item.question));
@@ -555,6 +607,7 @@ async function perform(run, session, guard, checkpoint, signal) {
       nativePlan.instructions = replaceNativeLearningGoals(nativePlan.instructions, teachingBrief.objectives);
       const workflow = session.workflow?.activityAuthorization ? { ...session.workflow, target: 'native', autoContinue: true,
         authorization: session.workflow.activityAuthorization } : { ...session.workflow, target: 'native', autoContinue: false };
+      if (nativePlan.materialImage) workflow.autoContinue = false;
       if (workflow.autoContinue) nativePlan.status = 'generating';
       await patch({ nativePlan, workflow, status: workflow.autoContinue ? 'generating' : 'awaiting_approval', mode: 'build' });
       if (workflow.autoContinue) return false;
@@ -563,7 +616,7 @@ async function perform(run, session, guard, checkpoint, signal) {
     }
     if (decision.action !== 'build_plan') {
       if (decision.action !== 'reply') fail('Start by exploring your teaching idea or requesting an activity plan.', 422, 'AUTHORING_RESPONSE');
-      await message(decision.reply, decision.clarification || []);
+      await message(decision.reply, decision.clarification || [], decision.suggestBuild ? 'build' : undefined);
       const nativeStatus = session.nativePlan?.status === 'awaiting_approval' ? 'awaiting_approval'
         : await savedNativeActivity(session, owner) ? 'needs_attention' : null;
       await patch({ status: nativeStatus || (session.mode === 'explore' ? 'exploring' : 'awaiting_requirements') });
@@ -612,8 +665,12 @@ async function perform(run, session, guard, checkpoint, signal) {
       if (run.kind === 'approve' || (session.workflow?.autoContinue === true && session.workflow?.target === 'questions'
         && session.workflow.authorization?.quote && session.mode !== 'explore')) {
         if (run.kind === 'approve' && run.input.planRevision !== assistant.revision) fail('The teaching plan changed. Review and approve the latest plan.');
-        const reconciled = reconcileQuestionCount(assistant.plan || [], session.teachingRequirements);
-        if (reconciled.some((row, index) => row.count !== assistant.plan[index].count)) fail('The plan no longer matches your requested question count. Revise and review it before approval.');
+        let reconciled = assistant.plan || [];
+        try { reconciled = reconcileQuestionCount(assistant.plan || [], session.teachingRequirements); }
+        catch (error) { if (!session.workflow?.autonomous) throw error; }
+        // An autonomous build keeps the proposed plan rather than stopping on a
+        // count mismatch; the instructor can still revise the finished version.
+        if (!session.workflow?.autonomous && reconciled.some((row, index) => row.count !== assistant.plan[index].count)) fail('The plan no longer matches your requested question count. Revise and review it before approval.');
         await checkpoint('dispatch_approval');
         assistant = await approveAssistantPlan(user, assistant.id, { revision: assistant.revision, requestId: `approve-${run._id}` });
         await patch({ status: 'generating' });
@@ -659,6 +716,24 @@ async function perform(run, session, guard, checkpoint, signal) {
         await patch({ status: 'generating' });
         return false;
       }
+      // An autonomous build delivers the checked questions it has rather than
+      // ending in failure; the few left out are named so they can be re-added.
+      const readyCount = assistant.generation?.readyCount ?? assistant.generation?.completedQuestions ?? 0;
+      if (session.workflow?.autonomous && assistant.generation?.published && readyCount > 0 && assistant.quizId) {
+        try {
+          session.quizId = assistant.quizId;
+          const course = await readCourseSnapshot(session);
+          const leftOut = (assistant.generation.items || []).filter(item => item.status === 'failed').length;
+          const version = await createVersion({ session, run, snapshot: course.snapshot, sourceFingerprint: course.h5pFingerprint, title: course.snapshot.name,
+            summary: 'Initial activity with every question that passed its checks.', changes: ['Created evidence-linked questions and H5P activity'], assertActive: guard });
+          await acceptVersion(session, version, run, guard);
+          await message(`Your activity is ready with ${course.snapshot.questions.length} checked questions. ${leftOut} planned ${leftOut === 1 ? 'question' : 'questions'} could not pass a definite check and ${leftOut === 1 ? 'was' : 'were'} left out; ask me to add replacements whenever you like. Earlier versions stay in Version history.`);
+          return true;
+        } catch (error) {
+          if (error?.name === 'AbortError') throw error;
+          // Fall back to the explicit recovery message below.
+        }
+      }
       await message(assistantRecoveryMessage(assistant));
       fail(assistant.error || 'Generation stopped. Review the saved progress before retrying.');
     }
@@ -667,14 +742,17 @@ async function perform(run, session, guard, checkpoint, signal) {
       const course = await readCourseSnapshot(session);
       const expected = session.teachingRequirements?.fields?.questionCount?.value
         ?? assistant.plan.reduce((total, row) => total + row.count, 0);
-      if (session.workflow?.target === 'questions' && course.snapshot.questions.length !== expected) {
+      // An autonomous build delivers the checked set it produced and reports its size.
+      if (session.workflow?.target === 'questions' && !session.workflow?.autonomous && course.snapshot.questions.length !== expected) {
         fail(`The requested set contains ${expected} questions, but only ${course.snapshot.questions.length} checked questions are saved. The task remains incomplete.`,
           422, 'AUTHORING_INCOMPLETE');
       }
       const version = await createVersion({ session, run, snapshot: course.snapshot, sourceFingerprint: course.h5pFingerprint, title: course.snapshot.name,
         summary: 'Initial activity generated from the approved teaching plan.', changes: ['Created evidence-linked questions and H5P activity'], assertActive: guard });
       await acceptVersion(session, version, run, guard);
-      await message('Your activity is ready. Try it in Preview, inspect the sources, or download the H5P package. Tell me what you would like to change; revisions are proposed before they replace this version.');
+      await message(session.workflow?.autonomous
+        ? `Your activity is ready with ${course.snapshot.questions.length} checked questions. Try it in Preview or download the H5P package. Tell me what to change and I will apply it; earlier versions stay in Version history.`
+        : 'Your activity is ready. Try it in Preview, inspect the sources, or download the H5P package. Tell me what you would like to change; revisions are proposed before they replace this version.');
       return true;
     }
     await patch({ status: assistant.status === 'generating' ? 'generating' : 'planning' });
@@ -685,12 +763,17 @@ async function perform(run, session, guard, checkpoint, signal) {
     const version = await Version.findOne({ _id: run.input.versionId, sessionId: session._id, owner });
     if (!version) fail('Version not found.', 404);
     if (run.kind === 'accept' && String(session.currentVersionId || '') === String(version._id)) {
+      if (version.nativeSourceContract?.materialImageQuestion || version.nativeSourceContract?.iframeText || version.library === 'H5P.IFrameEmbed 1.0' && version.nativeSourceContract
+        || version.library === 'H5P.ARScavenger 1.4') {
+        await acceptVersion(session, version, run, guard);
+      }
       await Version.updateOne({ _id: version._id, owner }, { $set: { state: 'accepted' } });
       await patch({ status: 'ready', candidateVersionId: null });
       await message(`Version ${version.number} is accepted.`);
       return true;
     }
     if (run.kind === 'restore') {
+      if (version.nativeSourceContract?.materialImageQuestion) fail('Create a new material-image activity with a new visual review. The original saved version remains available in history.', 422, 'MATERIAL_IMAGE_QUESTION_READ_ONLY');
       if (session.candidateVersionId) fail('Accept or keep the current version before restoring another version.');
       if (version.state !== 'accepted') fail('Only an accepted version can be restored.');
       await checkpoint('restoring');
@@ -723,7 +806,7 @@ async function perform(run, session, guard, checkpoint, signal) {
   const history = await teachingHistory(session, owner);
   const allowedQuestionTypes = getAssistantQuestionTypes().map(type => type.questionType);
   const rawDecision = await runAuthoringAgent({ session, run, latestRequest: run.input.text, history, userId: owner, signal, guard, checkpoint,
-    current, assistant, allowedQuestionTypes });
+    current, assistant, allowedQuestionTypes, nativeTools: await supportsNativeAgentTools(owner) });
   await guard();
   const decision = parseDecision(rawDecision, current?.snapshot?.questions?.length || 0, allowedQuestionTypes, run.input.text);
   const spec = updateTeachingRequirements(session.teachingRequirements, run.input.text, run.input.requestId, rawDecision.requirements, Array.isArray(rawDecision.clarification) ? rawDecision.clarification.map(q => q?.question) : undefined);
@@ -824,6 +907,23 @@ async function finishCandidate(run, session, output, guard) {
   await guard();
   await Session.updateOne({ _id: session._id, activeRunId: run._id }, { $set: { candidateVersionId: version._id, status: 'ready',
     ...(session.nativePlan && output.representation === 'native-fork' ? { nativePlan: { ...session.nativePlan, status: 'generated' } } : {}) }, $inc: { revision: 1 } });
+  // Build activity applies a finished change directly, like a coding agent;
+  // every earlier version stays restorable in Version history. Media types
+  // with their own visual-review contract keep the explicit accept step.
+  const contract = version.nativeSourceContract || {};
+  const autoApply = session.mode !== 'explore' && session.workflow?.autonomous === true && !contract.materialImageQuestion && !contract.iframeText && !contract.arScavenger
+    && !['H5P.ARScavenger 1.4', 'H5P.IFrameEmbed 1.0'].includes(version.library);
+  if (autoApply) {
+    try {
+      await acceptVersion(session, version, run, guard);
+      const previous = session.currentVersionId ? ' The previous version remains in Version history if you want to restore it.' : '';
+      await say(session, `result-${run._id}`, 'assistant', `Done. ${output.changes.join(' ')} This is now version ${version.number}.${previous} Tell me what you would like to change next.`, run._id);
+      return true;
+    } catch (error) {
+      if (error?.name === 'AbortError') throw error;
+      // Fall through: keep the proposal for an explicit decision instead of failing.
+    }
+  }
   const instruction = session.currentVersionId ? 'Compare it with the current version, then accept the changes or keep the current version.'
     : 'Try the activity in Preview, inspect its checks and sources, then accept the proposal or ask for a different plan.';
   await say(session, `result-${run._id}`, 'assistant', `A proposed activity is ready. ${output.changes.join(' ')} ${instruction}`, run._id);
@@ -869,8 +969,9 @@ async function execute(run) {
   } catch (error) {
     const cancelled = !!(await Run.findById(run._id).select('cancelRequested'))?.cancelRequested;
     const nativeDiagnosis = (run.result?.nativeActivity || run.nativeActivityState) && nativeReviewFailureMessage(error);
+    const modelReason = describeModelFailure(error);
     const message = cancelled ? 'Stopped. Your saved versions are preserved.' : nativeDiagnosis || (error.status
-      ? error.message : 'This step could not finish. Your saved work is preserved. Check the model configuration and retry explicitly; an interrupted model request may have used credits.');
+      ? error.message : `This step could not finish.${modelReason ? ` ${modelReason}` : ''} Your saved work is preserved. Resume the task to try again; an interrupted model request may have used credits.`);
     const failed = await Run.updateOne(filter, { $set: { status: cancelled ? 'cancelled' : 'failed', error: message, errorCode: error.code || '' } });
     if (failed.modifiedCount) await Session.updateOne({ _id: run.sessionId, activeRunId: run._id }, { $set: { status: cancelled ? 'cancelled' : 'needs_attention', error: message }, $inc: { revision: 1 } });
   } finally { clearInterval(heartbeat); activeControllers.delete(String(run._id)); }

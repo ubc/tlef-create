@@ -5,6 +5,7 @@ import { join } from 'path';
 import { randomUUID } from 'crypto';
 import { addQuestionContent, addAnswerContent, createPDFExport } from '../../services/pdfExportService.js';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { structuredExportQuestions, speechExportQuestions, dataTextExportQuestions, practicePresentationExportQuestions, audioRecorderExportQuestions, textDragDropExportQuestions, memoryGameExportQuestions, ownedImageDescriptionExportQuestions } from './structuredTextExportFixtures.js';
 
 async function readPdfPages(filename) {
   const pdf = await getDocument({ data: new Uint8Array(await readFile(filename)), useSystemFonts: false }).promise;
@@ -44,10 +45,179 @@ function getTextCalls(doc) {
 }
 
 describe('pdfExportService', () => {
+  test.each(['questions', 'answers', 'combined'])('prints owned Collage and Image Slider outer text in a real %s PDF without private descriptions or keys', async exportType => {
+    const outputPath = join(tmpdir(), `tlef-create-image-descriptions-${randomUUID()}.pdf`);
+    try {
+      await createPDFExport({ name: 'Owned image description print regression', questions: ownedImageDescriptionExportQuestions.map(question => ({ ...question, correctAnswer: 'STALE_DESCRIPTION_KEY' })) }, outputPath, exportType);
+      const text = (await readPdfPages(outputPath)).join(' ').replace(/\s+/g, ' ');
+      expect(text).toContain('Collage'); expect(text).toContain('Image Slider');
+      expect(text).toContain('Review the saved image descriptions'); expect(text).toContain('检查已保存的图片说明。');
+      expect(text).not.toMatch(/PRIVATE_NATIVE_|STALE_DESCRIPTION_KEY|nativeActivityVersionId|bbbbbbbbbbbbbbbbbbbbbbbb|\u0000|Answer:/);
+      if (exportType === 'questions') expect(text).toContain('Use the interactive activity for the images and saved descriptions');
+      else { expect(text.match(/Activity notes:/g)).toHaveLength(2); expect(text).toContain('no written answer key or automatic score'); }
+    } finally { await unlink(outputPath).catch(() => undefined); }
+  });
+
   let doc;
 
   beforeEach(() => {
     doc = createMockDoc();
+  });
+  test.each(['questions', 'answers', 'combined'])('prints bilingual Memory task and native matching notes in a real %s PDF without a fabricated visual answer key', async exportType => {
+    const outputPath = join(tmpdir(), `tlef-create-memory-${randomUUID()}.pdf`);
+    try {
+      await createPDFExport({ name: 'Memory media activity print regression', questions: [{ ...memoryGameExportQuestions[0], correctAnswer: 'STALE_VISUAL_KEY' }] }, outputPath, exportType);
+      const text = (await readPdfPages(outputPath)).join(' ').replace(/\s+/g, ' ');
+      expect(text).toContain('Match the saved coastal species cards'); expect(text).toContain('配对已保存的物种图片。');
+      expect(text).not.toMatch(/STALE_VISUAL_KEY|nativeActivityVersionId|aaaaaaaaaaaaaaaaaaaaaaaa|\u0000|Answer:/);
+      if (exportType === 'questions') expect(text).toContain('does not reproduce the media matching game');
+      else { expect(text).toContain('Activity notes:'); expect(text).toContain('completion as 1/1'); }
+    } finally { await unlink(outputPath).catch(() => undefined); }
+  });
+  test.each(['questions', 'answers', 'combined'])('preserves bilingual text drag pairs and the matching printed labels in a real %s PDF', async exportType => {
+    const outputPath = join(tmpdir(), `tlef-create-text-drag-${randomUUID()}.pdf`);
+    try {
+      await createPDFExport({ name: 'Text drag print regression', questions: [{ ...textDragDropExportQuestions[0], correctAnswer: 'STALE_PRIVATE_KEY' }] }, outputPath, exportType);
+      const text = (await readPdfPages(outputPath)).join(' ').replace(/\s+/g, ' ');
+      expect(text).toContain('温度计'); expect(text).toContain('测量温度'); expect(text).toContain('Recall the wind observation');
+      expect(text).not.toMatch(/STALE_PRIVATE_KEY|Activity notes:|\u0000/);
+      if (exportType === 'questions') {
+        for (const label of ['A. 温度计', 'B. Talva', '1. Measures wind direction', '2. 测量温度']) expect(text).toContain(label);
+        expect(text).not.toMatch(/PAIRKEY|Correct match|Answer:/);
+      } else {
+        expect(text).toContain('Answer:'); expect(text).toContain('Correct match: B. Talva -> 1. Measures wind direction');
+        expect(text).toContain('Correct match: A. 温度计 -> 2. 测量温度'); expect(text.match(/PAIRKEY/g)).toHaveLength(2);
+      }
+    } finally { await unlink(outputPath).catch(() => undefined); }
+  });
+  test.each(['questions', 'answers', 'combined'])('extracts the complete bilingual recording task and local WAV guidance from a real %s PDF without a fabricated scored key', async exportType => {
+    const outputPath = join(tmpdir(), `tlef-create-audio-recorder-${randomUUID()}.pdf`);
+    try {
+      await createPDFExport({ name: 'Recording activity print regression', questions: [{ ...audioRecorderExportQuestions[0], correctAnswer: 'LEGACY_PRIVATE_KEY' }] }, outputPath, exportType);
+      const text = (await readPdfPages(outputPath)).join(' ').replace(/\s+/g, ' ');
+      expect(text).toContain('Record how Auralux supplies the energy that Auraleaf stores as Aurasap');
+      expect(text).toContain('请根据材料解释能源与储存物的关系。');
+      expect(text).toContain('local PCM16 WAV file');
+      expect(text).toContain('Retry asks for confirmation and clears the current recording');
+      expect(text).toContain('does not transcribe speech');
+      expect(text).toContain('Download before retrying or leaving the page');
+      expect(text).not.toMatch(/LEGACY_PRIVATE_KEY|Answer:|Accepted spoken answers|Recognition language|\u0000/);
+      if (exportType === 'questions') expect(text).not.toContain('Activity notes:');
+      else {
+        expect(text).toContain('Activity notes:');
+        expect(text).toContain('no right/wrong answer key');
+        expect(text).toContain('no automated assessment or speech recognition');
+      }
+    } finally { await unlink(outputPath).catch(() => undefined); }
+  });
+  test('prints all Course Presentation slides and honest randomized Arithmetic settings in real PDFs', async () => {
+    for (const exportType of ['questions', 'answers', 'combined']) {
+      const outputPath = join(tmpdir(), `tlef-create-practice-presentation-${randomUUID()}.pdf`);
+      try {
+        await createPDFExport({ name: 'Practice and reading slides', questions: practicePresentationExportQuestions }, outputPath, exportType);
+        const text = (await readPdfPages(outputPath)).join(' ').replace(/\s+/g, ' ');
+        expect(text).toContain('Talva measures wind direction at sunrise');
+        expect(text).toContain('Slide 3: 雨量');
+        if (exportType !== 'answers') {
+          expect(text).toContain('Arithmetic operation: addition');
+          expect(text).toContain('Linear equation level: advanced. Fractions: enabled');
+          expect(text).toContain('Maximum runtime questions: 6');
+        }
+        if (exportType !== 'questions') {
+          expect(text.match(/Answer:/g)).toHaveLength(2);
+          expect(text.match(/Activity notes:/g)).toHaveLength(1);
+          expect(text).toContain('No fixed problems or authored answer key are stored');
+          expect(text).toContain('81-problem native pool');
+        }
+        expect(text).not.toContain('\u0000');
+      } finally { await unlink(outputPath).catch(() => undefined); }
+    }
+  });
+  test('preserves native Summary groups, survey choices, precise dates and chart values in real PDFs', async () => {
+    for (const exportType of ['questions', 'answers', 'combined']) {
+      const outputPath = join(tmpdir(), `tlef-create-data-text-${randomUUID()}.pdf`);
+      try {
+        await createPDFExport({ name: 'Native text and data activity regression', questions: dataTextExportQuestions }, outputPath, exportType);
+        const text = (await readPdfPages(outputPath)).join(' ').replace(/\s+/g, ' ');
+        for (const expected of ['2021: Station established', '2022-03: 雨量观测', '2024-02-29', '2024-03-02', 'Temperature: 7.125', 'Direction: 12', 'Rainfall: 3']) expect(text).toContain(expected);
+        if (exportType !== 'answers') {
+          for (const expected of ['Talva measures temperature.', 'Faren means stop.', 'Recall the instrument function', 'Survey question 3', 'Select all responses that apply']) expect(text).toContain(expected);
+        }
+        if (exportType === 'questions') expect(text).not.toMatch(/Correct statement|Answer:|Activity notes:/);
+        else {
+          expect(text.match(/Answer:/g)).toHaveLength(1);
+          expect(text.match(/Activity notes:/g)).toHaveLength(3);
+          expect(text.match(/Correct statement:/g)).toHaveLength(2);
+          expect(text).toContain('Required responses control submission, not correctness');
+        }
+        expect(text).not.toContain('\u0000');
+      } finally { await unlink(outputPath).catch(() => undefined); }
+    }
+  });
+  test('creates complete speech PDF questions and grouped accepted-answer keys without authored audio', async () => {
+    for (const exportType of ['questions', 'answers', 'combined']) {
+      const outputPath = join(tmpdir(), `tlef-create-speech-${randomUUID()}.pdf`);
+      try {
+        await createPDFExport({ name: 'Spoken response export regression', questions: speechExportQuestions }, outputPath, exportType);
+        const text = (await readPdfPages(outputPath)).join(' ');
+        if (exportType !== 'answers') {
+          for (const expected of ['Name the organelle containing DNA', 'Name the organelle converting energy', 'English (Canada) (en-CA)', 'Mandarin Chinese (zh-CN)', 'does not listen to or score audio']) expect(text).toContain(expected);
+        }
+        if (exportType === 'questions') expect(text).not.toMatch(/Nucleus|Cell nucleus|Mitochondrion|Mitochondria|Accepted alternatives|Answer:/);
+        else {
+          expect(text.match(/Answer:/g)).toHaveLength(2);
+          expect(text).toContain('Nucleus'); expect(text).toContain('Cell nucleus');
+          expect(text).toContain('Speech question 1: Name the organelle converting energy');
+          expect(text.replace(/\s+/g, ' ')).toContain('Mitochondrion Mitochondria');
+          expect(text).toContain('叶绿体');
+          expect(text).toContain('Speech question 2:');
+          expect(text).not.toContain('Activity notes:');
+        }
+        if (exportType !== 'answers') expect(text).toContain('说出植物细胞进行光合作用的结构。');
+        expect(text).not.toContain('\u0000');
+      } finally { await unlink(outputPath).catch(() => undefined); }
+    }
+  });
+  test('retains existing DejaVu fonts in a Latin-only PDF without embedding the CJK fallback', async () => {
+    const outputPath = join(tmpdir(), `tlef-create-latin-font-${randomUUID()}.pdf`);
+    try {
+      await createPDFExport({ name: 'Latin font regression', questions: [speechExportQuestions[0]] }, outputPath, 'combined');
+      const bytes = await readFile(outputPath);
+      expect(bytes.toString('latin1')).toContain('DejaVuSans');
+      expect(bytes.toString('latin1')).not.toContain('NotoSansSC');
+      expect((await readPdfPages(outputPath)).join(' ')).toContain('Cell nucleus');
+    } finally { await unlink(outputPath).catch(() => undefined); }
+  });
+
+  test('creates complete learner and facilitator PDFs for all eight structured text activities', async () => {
+    for (const exportType of ['questions', 'combined', 'answers']) {
+      const outputPath = join(tmpdir(), `tlef-create-structured-${randomUUID()}.pdf`);
+      try {
+        await createPDFExport({ name: 'Structured text activity regression', questions: structuredExportQuestions }, outputPath, exportType);
+        const pages = await readPdfPages(outputPath);
+        const text = pages.join(' ');
+        if (exportType !== 'answers') {
+          for (const expected of ['Relative length weight: 1.5', 'Aster plants store energy as starch', 'What distinguishes stored energy', 'Definition: An energy storage molecule', 'Example: Potato storage tissue', 'How do you begin studying', 'Slide 2: Energy storage', 'Compare the energy source and storage molecule']) expect(text).toContain(expected);
+          for (let door = 1; door <= 24; door++) {
+            expect(text).toContain(`Door ${door}: Evidence day ${door}`);
+            expect(text).toContain(`Day ${door} source reflection`);
+          }
+        }
+        if (exportType === 'questions') {
+          expect(text).not.toMatch(/GAMEKEY|Correct answer|outcome associations|Preparation-oriented|Activity notes:|Answer:/);
+        } else {
+          expect(text.match(/Activity notes:/g)).toHaveLength(7);
+          expect(text.match(/Answer:/g)).toHaveLength(1);
+          expect(text).toContain('no right/wrong answer key');
+          expect(text).toContain('Outcome: Planner');
+          expect(text).toContain('Outline an approach. -> Planner');
+          expect(text).toContain('Correct answer: B. Starch');
+          expect(text).toContain('GAMEKEY: starch stores energy');
+        }
+        expect(text).not.toMatch(/A\. A\)|B\. B\)/);
+        for (const page of pages) expect(page.replace(/\d+ \/ \d+\s*$/, '').trim().length).toBeGreaterThan(30);
+      } finally { await unlink(outputPath).catch(() => undefined); }
+    }
   });
 
   describe('addQuestionContent', () => {
@@ -425,6 +595,45 @@ describe('pdfExportService', () => {
       for (const page of pages) expect(page).toMatch(/Question \d/);
     } finally {
       await unlink(outputPath).catch(() => undefined);
+    }
+  });
+
+  test('creates printable text-only Studio activities and keeps card answers out of questions-only PDFs', async () => {
+    const quiz = { name: 'Text-only Studio activities', questions: [
+      { type: 'find-the-words', questionText: 'Find the biology terms.', content: { wordList: ['MITOSIS', 'MEIOSIS'] } },
+      { type: 'advanced-blanks', questionText: 'Complete the sentence.', content: {
+        textWithBlanks: 'The ___ divides by ___.', blankOptions: [['cell', 'tissue'], ['mitosis', 'meiosis']], correctAnswers: ['cell', 'mitosis']
+      } },
+      { type: 'flashcards', questionText: 'Review these concepts.', content: { cards: [
+        { question: 'What is mitosis?', answer: 'Division into two identical cells.', tip: 'Think two.' },
+        { question: 'What is meiosis?', answer: 'Division producing gametes.' }
+      ] } }
+    ] };
+    for (const exportType of ['questions', 'combined', 'answers']) {
+      const outputPath = join(tmpdir(), `tlef-create-text-activities-${randomUUID()}.pdf`);
+      try {
+        await createPDFExport(quiz, outputPath, exportType);
+        const text = (await readPdfPages(outputPath)).join(' ');
+        expect(text).toContain('MITOSIS');
+        expect(text).toContain('MEIOSIS');
+        if (exportType !== 'answers') {
+          expect(text).toContain('The ________ divides by ________.');
+          expect(text).toContain('Blank 2: mitosis, meiosis');
+          expect(text).toContain('Think two.');
+          expect(text).toContain('2. What is meiosis?');
+          expect(text).toContain('word-search grid is generated in the interactive H5P activity');
+        }
+        if (exportType === 'questions') {
+          expect(text).not.toContain('Division producing gametes.');
+          expect(text).not.toContain('Answer:');
+          expect(text).not.toContain('Target words:');
+        } else {
+          expect(text).toContain('Blank 1: cell');
+          expect(text).toContain('Blank 2: mitosis');
+          expect(text).toContain('Card 2: What is meiosis? — Division producing gametes.');
+          expect(text).toContain('Target words: MITOSIS, MEIOSIS');
+        }
+      } finally { await unlink(outputPath).catch(() => undefined); }
     }
   });
 

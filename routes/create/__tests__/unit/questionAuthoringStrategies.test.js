@@ -5,6 +5,8 @@ import { QuestionAIStrategyRegistry, questionAuthoringStrategies } from '../../s
 import { buildBranchingStructure } from '../../utils/branchingScenarioBuilder.js';
 import { reviewQuestionWithDefaultPolicy } from '../../services/questionSemanticReview.js';
 import { QUESTION_REVIEW_POLICY_VERSION, QUESTION_REVIEW_VERDICT_FIELDS } from '../../services/questionReviewContract.js';
+import { DATA_ACTIVITY_DEFINITIONS, TIMELINE_EVIDENCE_ERROR } from '../../services/dataActivityContracts.js';
+import { safeQuestionFailure } from '../../services/questionGenerationFailure.js';
 
 test('every canonical adapter keeps the legacy behavior boundary without a second type list', () => {
   const registry = new QuestionAIStrategyRegistry();
@@ -62,6 +64,54 @@ test('a custom complete prompt replaces complex legacy prompts while a format-on
   expect(await registry.resolve('documentation-tool').buildPrompt({ questionType: 'documentation-tool', instructorPrompt: 'Reflect on this.' }))
     .toBe('CUSTOM COMPLEX TASK: Reflect on this.');
   expect(await registry.resolve('multiple-choice').buildPrompt({ questionType: 'multiple-choice' })).toBeNull();
+});
+
+test.each(['questionnaire', 'timeline', 'chart'])('%s uses a non-graded resource prompt while retaining source, course and instructor constraints', async type => {
+  const prompt = await llmService.buildExpertPrompt('Explore course milestones and measurements.', type,
+    [{ content: 'SOURCE_MARKER: the source reports 12 cases in 2020.', metadata: { source: 'Synthetic source.pdf' }, score: 0.9 }],
+    'easy', 'Course-specific reading context.', [{ type, questionText: 'An earlier resource.' }], 'Use only the source and preserve all units.', 'single', 2, 2, 'Do not add a graded question.');
+  expect(prompt).toContain('non-graded');
+  expect(prompt).toContain('[Content 1] (from Synthetic source.pdf, relevance: 0.90)');
+  expect(prompt).toContain('SOURCE_MARKER: the source reports 12 cases in 2020.');
+  expect(prompt).toContain('Course-specific reading context.');
+  expect(prompt).toContain('An earlier resource.');
+  expect(prompt).toContain('Use only the source and preserve all units.');
+  expect(prompt).toContain('Do not add a graded question.');
+  expect(prompt).not.toContain('effectively assesses student understanding');
+  expect(prompt).not.toContain('MULTIPLE-CHOICE QUALITY REQUIREMENTS');
+  expect(prompt).not.toContain('introduce explicitly stated hypothetical numerical inputs');
+});
+test('scored native H5P Summary keeps the assessment prompt rather than the resource framing', async () => {
+  const prompt = await llmService.buildExpertPrompt('Identify the supported claim.', 'h5p-summary', [], 'easy', '', [], 'Write statement groups.');
+  expect(prompt).toContain('effectively assesses student understanding');
+  expect(prompt).toContain('authored index zero');
+});
+
+test('Timeline reports missing event-date evidence without retrying or treating a course term as an event date', async () => {
+  const stream = jest.spyOn(llmService, 'streamCompletion').mockResolvedValue({
+    content: JSON.stringify({ error: TIMELINE_EVIDENCE_ERROR })
+  });
+  const fallback = jest.spyOn(llmService, 'generateQuestion');
+  try {
+    await expect(llmService.generateQuestionStreaming({
+      questionType: 'timeline', learningObjective: 'Explain the valuation steps.',
+      relevantContent: [{ content: 'Fall 2025 course slides. Estimate future cash flows, then choose the required return.' }],
+      llmConfig: { provider: 'openai', model: 'gpt-5' }
+    })).rejects.toMatchObject({ code: TIMELINE_EVIDENCE_ERROR });
+    expect(stream).toHaveBeenCalledTimes(1);
+    expect(stream.mock.calls[0][0].prompt).toContain('A course term, slide footer, filename year or citation date does not date nearby concepts or steps.');
+    expect(fallback).not.toHaveBeenCalled();
+    expect(safeQuestionFailure({ code: TIMELINE_EVIDENCE_ERROR }, 'generation').failure.message)
+      .toContain('Timeline needs source material that explicitly dates events');
+
+    const content = DATA_ACTIVITY_DEFINITIONS.timeline.sample;
+    expect(llmService.parseAndValidateResponse(JSON.stringify({
+      questionText: 'Read the dated events.', content, explanation: 'The sources date each event.'
+    }), 'timeline')).toMatchObject({ content, correctAnswer: null });
+  } finally {
+    stream.mockRestore();
+    fallback.mockRestore();
+  }
 });
 
 test('invalid or asynchronous validation hooks cannot cross the synchronous Question parser boundary', async () => {

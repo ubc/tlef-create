@@ -9,7 +9,7 @@ export default defineConfig({
     environment: 'jsdom',
     setupFiles: './src/test/setup.ts',
     css: true,
-    exclude: ['routes/**', 'e2e/**', 'evals/**', 'node_modules/**'],
+    exclude: ['routes/**', 'e2e/**', 'evals/**', 'output/**', 'node_modules/**'],
   },
   resolve: {
     alias: {

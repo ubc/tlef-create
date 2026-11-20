@@ -1,3 +1,4 @@
+import { validateMaterialImagePlanBindings } from '../services/materialImagePlanBindings.js';
 /**
  * Streaming Controller
  * Handles SSE endpoints for real-time question generation
@@ -12,6 +13,7 @@ import { getGenerationReadiness } from '../utils/generationReadiness.js';
 import { successResponse, errorResponse, notFoundResponse } from '../utils/responseFormatter.js';
 import questionGenerationJobs, { questionGenerationRequestHash, serializeQuestionJob } from '../services/questionGenerationJobs.js';
 import { createQuestionBatchWork, normalizeGenerationConfigs } from '../services/questionBatchGeneration.js';
+import { validateMemoryGamePlanBindings } from '../services/memoryGameGuards.js';
 import QuestionGenerationJob from '../models/QuestionGenerationJob.js';
 
 const router = express.Router();
@@ -27,7 +29,10 @@ router.post('/generation-readiness', authenticateToken, asyncHandler(async (req,
   const Quiz = (await import('../models/Quiz.js')).default;
   const quiz = await Quiz.findOne({ _id: quizId, createdBy: req.user.id }).populate('materials');
   if (!quiz) return notFoundResponse(res, 'Learning object');
-  const readiness = getGenerationReadiness(quiz, questionConfigs);
+  const normalizedConfigs = normalizeGenerationConfigs(questionConfigs);
+  await validateMaterialImagePlanBindings(normalizedConfigs, { owner: req.user.id, quizId, quiz });
+  await validateMemoryGamePlanBindings(normalizedConfigs, { owner: req.user.id, quizId, container: quiz.settings?.targetFormat || quiz.containerMode });
+  const readiness = getGenerationReadiness(quiz, normalizedConfigs);
   if (!readiness.ready) return errorResponse(res, readiness.message, readiness.code, readiness.status);
   return successResponse(res, { ready: true });
 }));
@@ -73,6 +78,12 @@ router.get('/generation-jobs/:requestId', authenticateToken, asyncHandler(async 
   return successResponse(res, { job: serializeQuestionJob(job) });
 }));
 
+router.post('/generation-jobs/:requestId/stop', authenticateToken, asyncHandler(async (req, res) => {
+  const job = await questionGenerationJobs.stop(req.user.id, req.params.requestId);
+  if (!job) return notFoundResponse(res, 'Generation task');
+  return successResponse(res, { job: serializeQuestionJob(job) });
+}));
+
 router.post('/generation-jobs/:requestId/abandon', authenticateToken, asyncHandler(async (req, res) => {
   try {
     const job = await questionGenerationJobs.abandon({ owner: req.user.id, quizId: req.body.quizId, requestId: req.params.requestId });
@@ -83,11 +94,17 @@ router.post('/generation-jobs/:requestId/abandon', authenticateToken, asyncHandl
 }));
 
 router.post('/generate-questions', authenticateToken, asyncHandler(async (req, res) => {
-  const { quizId, requestId, mode = 'append' } = req.body;
+  const { quizId, requestId, mode = 'append', retryFromRequestId, skipAiReview = false } = req.body;
   const userId = req.user.id;
   try {
     if (!mongoose.isValidObjectId(quizId) || !/^[a-zA-Z0-9-]{16,80}$/.test(requestId || '')) {
       return errorResponse(res, 'A valid learning object and generation request ID are required.', 'INVALID_GENERATION_REQUEST', 400);
+    }
+    if (retryFromRequestId !== undefined && (typeof retryFromRequestId !== 'string' || !/^[a-zA-Z0-9-]{16,80}$/.test(retryFromRequestId))) {
+      return errorResponse(res, 'A valid previous generation request ID is required.', 'INVALID_GENERATION_REQUEST', 400);
+    }
+    if (typeof skipAiReview !== 'boolean') {
+      return errorResponse(res, 'AI review must be on or off.', 'INVALID_GENERATION_REQUEST', 400);
     }
     const questionConfigs = normalizeGenerationConfigs(req.body.questionConfigs);
     const Quiz = (await import('../models/Quiz.js')).default;
@@ -99,9 +116,11 @@ router.post('/generate-questions', authenticateToken, asyncHandler(async (req, r
     if (previous?.abandoned) {
       return errorResponse(res, 'This request was closed before generation started. Start a new attempt with a new request ID.', 'GENERATION_REQUEST_ABANDONED', 409);
     }
-    if (previous && previous.requestHash !== questionGenerationRequestHash({ quizId, mode, questionConfigs })) {
+    if (previous && previous.requestHash !== questionGenerationRequestHash({ quizId, mode, questionConfigs, skipAiReview })) {
       return errorResponse(res, 'This request ID was already used for different generation instructions.', 'REQUEST_ID_CONFLICT', 409);
     }
+    if (!previous) await validateMaterialImagePlanBindings(questionConfigs, { owner: userId, quizId, quiz });
+    if (!previous) await validateMemoryGamePlanBindings(questionConfigs, { owner: userId, quizId, container: quiz.settings?.targetFormat || quiz.containerMode });
     const readiness = previous ? { ready: true } : getGenerationReadiness(quiz, questionConfigs);
     if (!readiness.ready) return errorResponse(res, readiness.message, readiness.code, readiness.status);
     if (!previous && questionConfigs.some(config => config.learningObjectiveId && !quiz.learningObjectives.some(lo => String(lo._id) === config.learningObjectiveId))) {
@@ -113,13 +132,15 @@ router.post('/generate-questions', authenticateToken, asyncHandler(async (req, r
     }
     const job = await questionGenerationJobs.start({
       owner: userId, quizId, requestId, mode, questionConfigs, expectedQuizVersion: quiz.__v || 0,
+      allowPartial: mode === 'append', retryFromRequestId, skipAiReview,
       work: createQuestionBatchWork({ quiz, questionConfigs, readiness, userId, mode }),
       onSettled(receipt) {
         if (!receipt) return;
+        const result = serializeQuestionJob(receipt);
         sseService.notifyBatchComplete(receipt.sessionId, {
-          totalGenerated: receipt.status === 'succeeded' ? receipt.items.length : 0,
+          totalGenerated: result.questionIds.length,
           totalFailed: receipt.items.filter(item => item.status === 'failed').length,
-          requestId: receipt.requestId, status: receipt.status, error: receipt.status !== 'succeeded'
+          requestId: receipt.requestId, status: receipt.status, error: !result.published
         });
       }
     });

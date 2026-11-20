@@ -1,3 +1,4 @@
+import { normalizeMaterialImageSelection, validateMaterialImagePlanBindings } from './materialImagePlanBindings.js';
 import { authoringOperation } from './authoring/authoringOperations.js';
 import { generateWithRework, repairStrategy } from './questionRework.js';
 import { planLOSlices } from './loSlicePlanner.js';
@@ -7,6 +8,12 @@ import sseService from './sseService.js';
 import { isCustomPromptOnly } from '../utils/generationReadiness.js';
 import { assertGenerationActive, runWithGenerationDeadline } from '../utils/generationDeadline.js';
 import { safeQuestionJobFailure } from './questionGenerationJobs.js';
+import { isOwnedMediaActivityType } from './ownedMediaActivityContracts.js';
+import { questionAuthoringStrategies } from './questionAuthoringStrategies.js';
+import { AUDIO_NARRATION_TYPE, audioNarrationNoveltyText } from './audioNarrationContracts.js';
+import { IFRAME_TEXT_TYPE, iframeTextNoveltyText } from './iframeTextContracts.js';
+import { assertAudioNarrationPublication } from './audioNarrationPublication.js';
+import { normalizeMemoryGameBinding, validateMemoryGamePlanBindings } from './memoryGameGuards.js';
 import { QUESTION_TYPES } from '../config/constants.js';
 import Material from '../models/Material.js';
 import RejectedQuestionDraft from '../models/RejectedQuestionDraft.js';
@@ -59,6 +66,8 @@ function buildPlanningGroupKey(config) {
     config.learningObjective?._id?.toString?.() || config.learningObjectiveId || loText,
     config.questionType,
     config.selectionMode || 'single',
+    config.nativeTemplateVersionId || '',
+    JSON.stringify(config.materialImage || null),
     config.customPrompt || ''
   ].join('::');
 }
@@ -117,7 +126,7 @@ export function attachPlannedTasksToQuestionConfigs(questionConfigs) {
 const generationConfigFields = [
   'questionType', 'difficulty', 'learningObjective', 'learningObjectiveId', 'learningObjectiveIndex',
   'customPrompt', 'useCustomPromptOnly', 'selectionMode', 'branchingLayers', 'branchingChoices',
-  'pedagogicalIntent', 'bloomLevel', 'focusArea', 'planRationale'
+  'pedagogicalIntent', 'bloomLevel', 'focusArea', 'planRationale', 'nativeTemplateVersionId'
 ];
 
 export function normalizeGenerationConfigs(configs) {
@@ -128,6 +137,7 @@ export function normalizeGenerationConfigs(configs) {
     if (!config || typeof config !== 'object' || !Object.values(QUESTION_TYPES).includes(config.questionType)) {
       throw Object.assign(new Error('A supported question type is required for every row.'), { status: 400, code: 'INVALID_GENERATION_REQUEST' });
     }
+    config = normalizeMemoryGameBinding(config);
     const normalized = Object.fromEntries(generationConfigFields.filter(key => config[key] !== undefined).map(key => [key, config[key]]));
     for (const [key, value] of Object.entries(normalized)) {
       if (['learningObjective', 'learningObjectiveId'].includes(key) && value === null) { delete normalized[key]; continue; }
@@ -139,6 +149,10 @@ export function normalizeGenerationConfigs(configs) {
         if (typeof value !== 'string' || value.length > 30000) throw Object.assign(new Error('Question instructions must be text within the supported length.'), { status: 400, code: 'INVALID_GENERATION_REQUEST' });
         normalized[key] = value.trim();
       }
+    }
+    if (config.materialImage !== undefined) {
+      if (config.questionType !== 'multiple-choice' || config.selectionMode === 'multiple') throw Object.assign(new Error('Material images require single-answer Multiple Choice.'), { status: 400, code: 'MATERIAL_IMAGE_SELECTION' });
+      normalized.materialImage = normalizeMaterialImageSelection(config.materialImage);
     }
     if (config.questionTaskId !== undefined) {
       if (typeof config.questionTaskId !== 'string' || !/^[\w-]{1,120}$/.test(config.questionTaskId)) throw Object.assign(new Error('The question task ID is invalid.'), { status: 400, code: 'INVALID_GENERATION_REQUEST' });
@@ -170,6 +184,8 @@ export function createQuestionBatchWork({ quiz, questionConfigs, readiness, user
   return async function generateBatch({ job: receipt, assertActive: assertJobActive, updateItem, signal: jobSignal }) {
     const assertActive = async () => { await assertContextActive(); await assertJobActive(); };
     const finalSessionId = receipt.sessionId;
+    await validateMaterialImagePlanBindings(questionConfigs, { owner: userId, quizId, quiz });
+    await validateMemoryGamePlanBindings(questionConfigs, { owner: userId, quizId, container: quiz.settings?.targetFormat || quiz.containerMode });
     const Question = (await import('../models/Question.js')).default;
     const GenerationJob = (await import('../models/QuestionGenerationJob.js')).default;
     const prior = receipt.retryFromRequestId ? await GenerationJob.findOne({ owner: userId, quiz: quizId,
@@ -182,19 +198,28 @@ export function createQuestionBatchWork({ quiz, questionConfigs, readiness, user
     const observationByIndex = new Map(priorObservations.map(item => [item.index, item]));
     const existingQuestions = await Question.find({ quiz: quizId, _id: { $in: [...receipt.baseQuestionIds,
       ...receipt.items.filter(item => item.status === 'ready').map(item => item.savedQuestionId)] } })
-      .select('questionText type explanation learningObjective generationMetadata.focusArea generationMetadata.plannedSlice generationMetadata.subObjective generationMetadata.sourceReferences')
+      .select('questionText type explanation learningObjective content.narrationText content.readingText generationMetadata.focusArea generationMetadata.plannedSlice generationMetadata.subObjective generationMetadata.sourceReferences')
       .sort({ order: 1 }).lean();
-    const questionHistory = buildQuestionMemory(existingQuestions);
+    const questionHistory = buildQuestionMemory(existingQuestions.map(question => question.type === AUDIO_NARRATION_TYPE
+      ? { ...question, questionText: audioNarrationNoveltyText(question) }
+      : question.type === IFRAME_TEXT_TYPE ? { ...question, questionText: iframeTextNoveltyText(question) } : question));
     const [coursePrompt, historyPrompt, validationPrompt] = await Promise.all([
       coursePromptService.buildCoursePromptInstructions({ folderId: quiz.folder, userId, promptType: 'question-generation', approach: quiz.settings?.pedagogicalApproach || 'support' }),
       coursePromptService.buildCoursePromptInstructions({ folderId: quiz.folder, userId, promptType: 'history-summary' }),
       coursePromptService.buildCoursePromptInstructions({ folderId: quiz.folder, userId, promptType: 'question-validation' })
     ]);
+    // The reviewer has its own fixed rules. Built-in generator guidance and
+    // history summaries are not review criteria, and the row text already
+    // reaches it as the instructor request; only instructor-authored course
+    // prompts are constraints it must check.
+    const reviewContext = coursePromptService.mergePromptParts(...[coursePrompt, validationPrompt]
+      .filter(prompt => ['course', 'user'].includes(prompt?.source)).map(prompt => prompt.prompt));
     const configs = attachPlannedTasksToQuestionConfigs(enrichQuestionConfigsWithObjectives(questionConfigs.map(config => ({
       ...config, useCustomPromptOnly: isCustomPromptOnly(config), instructorPrompt: config.customPrompt?.trim() || '',
       previousQuestions: mode === 'replace' ? [] : questionHistory.previousQuestions,
       duplicateCheckQuestions: mode === 'replace' ? [] : questionHistory.comparisonQuestions,
-      customPrompt: coursePromptService.mergePromptParts(coursePrompt.prompt, historyPrompt.prompt, questionHistory.prompt, validationPrompt.prompt, config.customPrompt)
+      customPrompt: coursePromptService.mergePromptParts(coursePrompt.prompt, historyPrompt.prompt, questionHistory.prompt, validationPrompt.prompt, config.customPrompt),
+      reviewContext
     })), quiz, preservePromptObjective));
     const { default: questionStreamingService } = await import('../services/questionStreamingService.js');
     const { default: ragService } = await import('../services/ragService.js');
@@ -208,7 +233,19 @@ export function createQuestionBatchWork({ quiz, questionConfigs, readiness, user
       () => ragService.assertMaterialsIndexed(readiness.processedMaterialIds, { userId, assertActive }),
       result => `${result.materialCount} selected material indexes available`);
     let nextIndex = 0;
+    // Start one question alone until its model output begins: that first call
+    // writes the provider's prompt cache, and the parallel workers then reuse
+    // the cached generation and review rules instead of each paying for them.
+    let releaseWarmup;
+    const warmup = new Promise(resolve => { releaseWarmup = resolve; });
+    const warmupTimer = setTimeout(() => releaseWarmup(), 20000);
+    warmupTimer.unref?.();
+    let workerCount = 0;
     const worker = async () => {
+      if (workerCount++ > 0) await warmup;
+      try { await drain(); } finally { releaseWarmup(); }
+    };
+    const drain = async () => {
       while (nextIndex < configs.length) {
         const index = nextIndex++;
         if (receipt.items[index].status === 'ready') continue;
@@ -229,6 +266,8 @@ export function createQuestionBatchWork({ quiz, questionConfigs, readiness, user
         await updateItem(index, { status: 'generating', phase: config.useCustomPromptOnly ? 'prepare_prompt' : 'retrieve_evidence', startedAt: new Date() });
         let failureStage = config.useCustomPromptOnly ? 'preparation' : 'evidence';
         try {
+          const skipOptionalReview = receipt.skipAiReview === true && !config.materialImage
+            && !isOwnedMediaActivityType(config.questionType) && !questionAuthoringStrategies.resolve(config.questionType).generate;
           await runWithGenerationDeadline(async ({ signal: deadlineSignal, beginPersistence }) => {
             const signal = AbortSignal.any([deadlineSignal, jobSignal]);
             let relevantContent = [];
@@ -252,10 +291,10 @@ export function createQuestionBatchWork({ quiz, questionConfigs, readiness, user
               await checkIndex();
               await assertActive();
               if (!ragService.isInitialized) throw Object.assign(new Error('Material retrieval is unavailable.'), { code: 'MATERIAL_RETRIEVAL_UNAVAILABLE' });
-              // A complete scenario needs the source's later choices and outcomes,
-              // which a five-chunk lookup can omit even when the first decision matches.
+              // Whole presentations and branching scenarios can span separate
+              // passages even when the highest ranked chunk matches the topic.
               const retrieved = await authoringOperation('retrieve_evidence', `Question ${index + 1} · retrieve source evidence`, () => ragService.retrieveRelevantContent(retrievalQuery, config.questionType, {
-                topK: config.questionType === 'branching-scenario' ? 20 : 5,
+                topK: config.questionType === 'branching-scenario' ? 20 : config.questionType === 'course-presentation' ? 12 : 5,
                 materialIds: readiness.processedMaterialIds,
                 minScore: 0.3
               }));
@@ -288,10 +327,13 @@ export function createQuestionBatchWork({ quiz, questionConfigs, readiness, user
             assertGenerationActive(signal);
             await assertActive();
             failureStage = 'generation';
-            await generateWithRework({ config: autoRework ? { ...config, maxGenerationAttempts: 1 } : config, signal, enabled: autoRework,
+            await generateWithRework({ config: autoRework || config.questionType === AUDIO_NARRATION_TYPE || config.materialImage || isOwnedMediaActivityType(config.questionType) ? { ...config, maxGenerationAttempts: 1 } : config,
+              signal, enabled: autoRework && !config.materialImage && config.questionType !== AUDIO_NARRATION_TYPE && !isOwnedMediaActivityType(config.questionType),
               prepareRepair: async ({ strategy, error }) => {
                 if (strategy !== 'evidence') return;
-                if (config.useCustomPromptOnly || !readiness.processedMaterialIds?.length) throw error;
+                // Without course materials there is nothing to retrieve; the
+                // rework still redrafts the unsupported details.
+                if (config.useCustomPromptOnly || !readiness.processedMaterialIds?.length) return;
                 assertGenerationActive(signal);
                 await assertActive();
                 failureStage = 'evidence';
@@ -313,8 +355,8 @@ export function createQuestionBatchWork({ quiz, questionConfigs, readiness, user
                 const known = new Set(relevantContent.map(key));
                 const additional = (retrieved?.chunks || []).filter(chunk => chunk.content?.trim()
                   && allowed.has(String(chunk.metadata?.materialId)) && !known.has(key(chunk)));
-                // Repeating the same unsupported snippets is not evidence repair.
-                if (!additional.length) throw error;
+                // No new excerpts: redraft against the existing evidence instead.
+                if (!additional.length) { failureStage = 'generation'; return; }
                 relevantContent = [...relevantContent, ...additional];
                 failureStage = 'generation';
               },
@@ -323,12 +365,12 @@ export function createQuestionBatchWork({ quiz, questionConfigs, readiness, user
                 ...(attempt === 1 && previousStrategy ? { repairStrategy: previousStrategy } : {}),
                 phase: attempt === 1 && !previousFailure ? 'generate_and_review' : 'rework_and_review' }); },
               generate: questionConfig => authoringOperation(questionConfig.repairDraft ? 'repair_feedback' : 'generate_question', `Question ${index + 1} · ${questionConfig.repairDraft ? 'repair feedback and recheck' : previousFailure ? 'correct the previous failure and recheck' : 'generate and check'}`, () => questionStreamingService.generateQuestionWithStreaming({
-              quizId, questionId, questionConfig, learningObjective: config.learningObjective,
+              quizId, questionId, questionConfig: { ...questionConfig, skipAiReview: skipOptionalReview }, learningObjective: config.learningObjective,
               relevantContent, sessionId: finalSessionId, userId, signal, beginPersistence,
-              generationContext: { jobId: receipt._id, savedQuestionId: receipt.items[index].savedQuestionId,
-                order: (mode === 'append' ? (receipt.generationOffset ?? receipt.baseQuestionIds.length) : 0) + index, assertActive }
-            })) });
-          }, autoRework ? 240000 : 120000);
+              generationContext: { materialIds: readiness.processedMaterialIds, jobId: receipt._id, requestId: receipt.requestId, savedQuestionId: receipt.items[index].savedQuestionId,
+                order: (mode === 'append' ? (receipt.generationOffset ?? receipt.baseQuestionIds.length) : 0) + index, assertActive, onFirstOutput: releaseWarmup }
+            }).finally(() => releaseWarmup())) });
+          }, autoRework || config.materialImage ? 240000 : 120000);
           await updateItem(index, { status: 'ready', phase: 'saved', completedAt: new Date(), code: '', reason: '', message: '', failure: undefined });
         } catch (error) {
           const failure = safeQuestionJobFailure(error, error.errorType === 'database-error' || ['QUESTION_SAVE_FAILED', 'GENERATION_OUTCOME_UNCONFIRMED'].includes(error.code) ? 'saving' : failureStage);
@@ -351,6 +393,14 @@ export function createQuestionBatchWork({ quiz, questionConfigs, readiness, user
       }
     };
     try { await Promise.all(Array.from({ length: Math.min(3, configs.length) }, worker)); }
-    finally { questionMemoryService.clearSession(finalSessionId); }
+    finally { clearTimeout(warmupTimer); questionMemoryService.clearSession(finalSessionId); }
+    if (questionConfigs.some(config => config.questionType === AUDIO_NARRATION_TYPE)) {
+      return { assertPublication: async ({ questionIds }) => {
+        const audioQuestions = await Question.find({ _id: { $in: questionIds }, quiz: quizId, createdBy: userId,
+          generationJob: receipt._id, type: AUDIO_NARRATION_TYPE }).lean();
+        for (const question of audioQuestions) await assertAudioNarrationPublication(question, {
+          owner: String(userId), quizId, assertActive, signal: jobSignal });
+      } };
+    }
   };
 }

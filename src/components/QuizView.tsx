@@ -1,14 +1,14 @@
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
-import { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import { useState, useEffect, useId, useLayoutEffect, useRef } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
-import { ArrowLeft, Trash2, Pencil, Map, ArrowRight } from 'lucide-react';
+import { ArrowLeft, Trash2, Pencil, Map, ArrowRight, MoreHorizontal } from 'lucide-react';
 import LearningObjectives from './LearningObjectives';
 import MaterialAssignment from './MaterialAssignment';
 import CoverageMapPanel from './CoverageMapPanel';
 import QuestionGeneration from './generation';
 import ReviewEdit from './review';
 import { RootState, AppDispatch } from '../store';
-import { fetchQuizById, setCurrentQuiz, assignMaterials, updateQuiz, clearReviewCompletedLocally } from '../store/slices/quizSlice';
+import { fetchQuizById, setCurrentQuiz, assignMaterials, updateQuiz } from '../store/slices/quizSlice';
 import { fetchMaterials } from '../store/slices/materialSlice';
 import { clearObjectives } from '../store/slices/learningObjectiveSlice';
 import { usePubSub } from '../hooks/usePubSub';
@@ -25,13 +25,14 @@ const QuizView = () => {
   const navigate = useNavigate();
   const dispatch = useDispatch<AppDispatch>();
   const [searchParams, setSearchParams] = useSearchParams();
+  const [showWorkspaceContext, setShowWorkspaceContext] = useState(true);
   const { showNotification, publish } = usePubSub('QuizView');
 
   const { currentQuiz, loading, error } = useSelector((state: RootState) => state.quiz);
   const { materials } = useSelector((state: RootState) => state.material);
   const { objectives: reduxObjectives } = useSelector((state: RootState) => state.learningObjective);
-  const questionCountFromStore = useSelector((state: RootState) =>
-    quizId ? state.question?.questionsByQuiz?.[quizId]?.length : undefined
+  const savedQuestions = useSelector((state: RootState) =>
+    quizId ? state.question?.questionsByQuiz?.[quizId] : undefined
   );
 
   // Check URL params for initial tab
@@ -51,10 +52,23 @@ const QuizView = () => {
   const [learningObjectives, setLearningObjectives] = useState<LearningObjectiveData[]>([]);
   const [assignedMaterials, setAssignedMaterials] = useState<string[]>([]);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [showQuizActions, setShowQuizActions] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [isEditingName, setIsEditingName] = useState(false);
   const [editedName, setEditedName] = useState('');
   const coverageScrollPositionRef = useRef<number | null>(null);
+  const quizActionsRef = useRef<HTMLDivElement>(null);
+  const quizActionsTriggerRef = useRef<HTMLButtonElement>(null);
+  const quizActionsId = useId();
+
+  useEffect(() => {
+    if (!showQuizActions) return;
+    const dismiss = (event: PointerEvent) => {
+      if (!quizActionsRef.current?.contains(event.target as Node)) setShowQuizActions(false);
+    };
+    document.addEventListener('pointerdown', dismiss);
+    return () => document.removeEventListener('pointerdown', dismiss);
+  }, [showQuizActions]);
 
   useLayoutEffect(() => {
     if (activeTab !== 'coverage' || coverageScrollPositionRef.current === null) return;
@@ -110,23 +124,6 @@ const QuizView = () => {
       setLearningObjectives(normalizeLearningObjectiveData(populatedObjectives));
     }
   }, [currentQuiz, reduxObjectives]);
-
-  // The server clears reviewCompleted when questions are added or removed;
-  // mirror that locally so the stepper doesn't show a stale checkmark.
-  const previousQuestionCountRef = useRef<{ quizId?: string; count?: number }>({});
-  useEffect(() => {
-    const previous = previousQuestionCountRef.current;
-    previousQuestionCountRef.current = { quizId, count: questionCountFromStore };
-    if (
-      quizId &&
-      previous.quizId === quizId &&
-      previous.count !== undefined &&
-      questionCountFromStore !== undefined &&
-      previous.count !== questionCountFromStore
-    ) {
-      dispatch(clearReviewCompletedLocally(quizId));
-    }
-  }, [questionCountFromStore, quizId, dispatch]);
 
   if (loading) {
     return (
@@ -187,7 +184,7 @@ const QuizView = () => {
     setIsEditingName(false);
   };
 
-  const questionCount = questionCountFromStore ?? currentQuiz.questions?.length ?? 0;
+  const questionCount = savedQuestions?.length ?? currentQuiz.questions?.length ?? 0;
   const questionCountLabel = `${questionCount} question${questionCount === 1 ? '' : 's'}`;
   const readyAssignedCount = assignedMaterials.filter(id => materials.some(material => material._id === id && material.processingStatus === 'completed')).length;
   const failedAssignedCount = assignedMaterials.filter(id => materials.some(material => material._id === id && material.processingStatus === 'failed')).length;
@@ -253,14 +250,8 @@ const QuizView = () => {
     {
       id: 'review',
       label: 'Review',
-      detail: questionCount > 0
-        ? currentQuiz.progress?.reviewCompleted ? `Reviewed · ${questionCountLabel}` : `${questionCountLabel} to check`
-        : 'Waiting for questions',
-      state: questionCount > 0 && currentQuiz.progress?.reviewCompleted
-        ? 'complete'
-        : questionCount > 0
-          ? 'attention'
-          : canProceed('review') ? 'available' : 'blocked',
+      detail: questionCount > 0 ? `Optional · ${questionCountLabel}` : 'Waiting for questions',
+      state: canProceed('review') ? 'available' : 'blocked',
       disabled: !canProceed('review')
     },
     {
@@ -272,32 +263,8 @@ const QuizView = () => {
     }
   ];
 
+  const hasReviewContext = activeTab === 'review' && questionCount > 0;
   const activeWorkflowStep = activeTab === 'coverage' ? lastWorkflowTab : activeTab;
-  const activeStepNumber = workflowSteps.findIndex(step => step.id === activeWorkflowStep) + 1;
-  const activeStepCopy = activeTab === 'coverage'
-    ? {
-        eyebrow: 'Quality tool',
-        title: 'Coverage Map',
-        description: 'Inspect how materials, evidence, objectives, and questions connect without losing your place in the main workflow.'
-      }
-    : {
-        eyebrow: `${currentQuiz.name} · Stage ${activeStepNumber} of 5`,
-        title: {
-          materials: 'Choose source materials',
-          objectives: 'Define learning objectives',
-          generation: 'Plan and generate questions',
-          review: 'Review and edit questions',
-          preview: 'Preview and export'
-        }[activeWorkflowStep],
-        description: {
-          materials: 'Choose the course sources that should ground this Quiz. You can return to completed stages at any time.',
-          objectives: 'Generate, import, or write measurable outcomes. You can return to completed stages at any time.',
-          generation: 'Choose the teaching purpose, activity format, and question mix, then start generation.',
-          review: 'Check accuracy, feedback, evidence, and ordering before learners see the content.',
-          preview: 'Experience the final activity, then choose an export or delivery option.'
-        }[activeWorkflowStep]
-      };
-
   const coverageRefreshKey = learningObjectives
     .map(objective => `${objective._id}:${objective.text}`)
     .join('|');
@@ -312,53 +279,112 @@ const QuizView = () => {
   });
 
   return (
-      <div className="quiz-view">
+      <div className="quiz-view quiz-view-workspace">
         <div className="quiz-header">
           <div className="quiz-header-nav">
-            <button className="btn btn-ghost" onClick={() => navigate(`/course/${courseId}`)}>
+            <button className="btn btn-ghost quiz-back-button" onClick={() => navigate(`/course/${courseId}`)}>
               <ArrowLeft size={16} />
               Back to Course
             </button>
-            <button
-              className="btn btn-danger btn-outline"
-              onClick={() => setShowDeleteConfirm(true)}
-              disabled={isDeleting}
-            >
-              <Trash2 size={16} />
-              {isDeleting ? 'Deleting...' : `Delete ${currentQuiz.name}`}
-            </button>
           </div>
-          <div className="quiz-title-row">
-            {isEditingName ? (
-              <input
-                className="quiz-title-input"
-                value={editedName}
-                onChange={e => setEditedName(e.target.value)}
-                onBlur={handleSaveName}
-                onKeyDown={e => {
-                  if (e.key === 'Enter') handleSaveName();
-                  if (e.key === 'Escape') { setIsEditingName(false); setEditedName(currentQuiz.name); }
-                }}
-                autoFocus
-              />
-            ) : (
-              <>
-                <h1>{currentQuiz.name}</h1>
-                <button
-                  className="btn btn-ghost quiz-edit-name-btn"
-                  onClick={() => { setIsEditingName(true); setEditedName(currentQuiz.name); }}
-                  title="Rename"
-                >
-                  <Pencil size={15} />
+          <div className="quiz-heading">
+            <div className="quiz-heading-content">
+              <div className="quiz-title-row">
+                {isEditingName ? (
+                  <input
+                    className="quiz-title-input"
+                    value={editedName}
+                    onChange={e => setEditedName(e.target.value)}
+                    onBlur={handleSaveName}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter') handleSaveName();
+                      if (e.key === 'Escape') { setIsEditingName(false); setEditedName(currentQuiz.name); }
+                    }}
+                    autoFocus
+                  />
+                ) : (
+                  <>
+                    <h1>{currentQuiz.name}</h1>
+                    <button
+                      className="btn btn-ghost quiz-edit-name-btn"
+                      onClick={() => { setIsEditingName(true); setEditedName(currentQuiz.name); }}
+                      title="Rename"
+                    >
+                      <Pencil size={15} />
+                    </button>
+                  </>
+                )}
+              </div>
+              <p className="quiz-description">
+                {(typeof currentQuiz.folder === 'object' ? currentQuiz.folder?.name : undefined) || 'Course'} • {questionCountLabel}
+              </p>
+            </div>
+            <div className="quiz-heading-actions">
+              {hasReviewContext && (
+                <button type="button" className="btn btn-ghost" aria-expanded={showWorkspaceContext} aria-controls="quiz-workspace-context" onClick={() => setShowWorkspaceContext(open => !open)}>
+                  {showWorkspaceContext ? 'Hide context' : 'Show context'}
                 </button>
-              </>
-            )}
+              )}
+              {activeTab === 'coverage' ? (
+                <button className="btn btn-ghost" onClick={() => handleTabChange(lastWorkflowTab)}>
+                  Return to {workflowSteps.find(step => step.id === lastWorkflowTab)?.label}
+                  <ArrowRight size={16} />
+                </button>
+              ) : (
+                <button
+                  className="btn btn-ghost"
+                  onClick={() => handleTabChange('coverage')}
+                  disabled={!canProceed('coverage')}
+                  title={canProceed('coverage') ? 'Open Coverage Map' : 'Create learning objectives before opening Coverage Map'}
+                >
+                  <Map size={16} />
+                  Coverage Map
+                </button>
+              )}
+              <div
+                className="quiz-more-actions"
+                ref={quizActionsRef}
+                onBlur={event => {
+                  if (!event.currentTarget.contains(event.relatedTarget)) setShowQuizActions(false);
+                }}
+                onKeyDown={event => {
+                  if (showQuizActions && event.key === 'Escape') {
+                    event.stopPropagation();
+                    setShowQuizActions(false);
+                    quizActionsTriggerRef.current?.focus();
+                  }
+                }}
+              >
+                <button
+                  ref={quizActionsTriggerRef}
+                  className="btn btn-ghost quiz-more-trigger"
+                  aria-label="More Quiz actions"
+                  title="More Quiz actions"
+                  aria-expanded={showQuizActions}
+                  aria-controls={quizActionsId}
+                  disabled={isDeleting}
+                  onClick={() => setShowQuizActions(open => !open)}
+                >
+                  <MoreHorizontal size={18} />
+                </button>
+                {showQuizActions && (
+                  <div id={quizActionsId} className="quiz-actions-panel">
+                    <button className="btn btn-ghost quiz-delete-action" onClick={() => {
+                      setShowQuizActions(false);
+                      quizActionsTriggerRef.current?.focus();
+                      setShowDeleteConfirm(true);
+                    }}>
+                      <Trash2 size={16} />
+                      Delete {currentQuiz.name}
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
-          <p className="quiz-description">
-            {(typeof currentQuiz.folder === 'object' ? currentQuiz.folder?.name : undefined) || 'Course'} • {questionCountLabel}
-          </p>
         </div>
 
+        <div className={hasReviewContext && showWorkspaceContext ? 'quiz-workspace quiz-workspace-with-context' : 'quiz-workspace'}>
         <WorkflowStepper
           steps={workflowSteps}
           activeStepId={activeWorkflowStep}
@@ -366,30 +392,6 @@ const QuizView = () => {
           onStepSelect={(stepId) => handleTabChange(stepId as WorkflowTab)}
           compact
         />
-
-        <div className={`quiz-workflow-context ${activeTab === 'coverage' ? 'is-coverage' : ''}`}>
-          <div>
-            <span>{activeStepCopy.eyebrow}</span>
-            <strong>{activeStepCopy.title}</strong>
-            <p>{activeStepCopy.description}</p>
-          </div>
-          {activeTab === 'coverage' ? (
-            <button className="btn btn-outline" onClick={() => handleTabChange(lastWorkflowTab)}>
-              Return to {workflowSteps.find(step => step.id === lastWorkflowTab)?.label}
-              <ArrowRight size={16} />
-            </button>
-          ) : (
-            <button
-              className={`btn ${activeTab === 'coverage' ? 'btn-primary' : 'btn-outline'}`}
-              onClick={() => handleTabChange('coverage')}
-              disabled={!canProceed('coverage')}
-              title={canProceed('coverage') ? 'Open Coverage Map' : 'Create learning objectives before opening Coverage Map'}
-            >
-              <Map size={16} />
-              Coverage Map
-            </button>
-          )}
-        </div>
 
         <div className="quiz-content">
           {/* Keep all components mounted, use CSS to show/hide */}
@@ -421,7 +423,6 @@ const QuizView = () => {
                 objectives={learningObjectives}
                 onObjectivesChange={setLearningObjectives}
                 quizId={quizId!}
-                courseId={courseId}
                 onNavigateNext={() => {
                   handleTabChange('generation');
                   setTimeout(() => {
@@ -443,17 +444,14 @@ const QuizView = () => {
 
           <div style={{ display: activeTab === 'generation' ? 'block' : 'none' }}>
             <QuestionGeneration
+                key={quizId}
                 isActive={activeTab === 'generation'}
                 learningObjectives={learningObjectives}
                 assignedMaterials={assignedMaterials}
                 quizId={quizId!}
                 courseId={courseId}
-                onQuestionsGenerated={() => {
-                  handleTabChange('review');
-                  window.setTimeout(() => {
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }, 100);
-                }}
+                onPreview={() => handleTabChange('preview')}
+                onQuestionsGenerated={() => handleTabChange('review')}
             />
           </div>
 
@@ -464,6 +462,31 @@ const QuizView = () => {
                 workflowMode={activeTab === 'preview' ? 'preview-export' : 'review'}
             />
           </div>
+        </div>
+        {hasReviewContext && (
+          <aside id="quiz-workspace-context" className="card quiz-workspace-context" hidden={!showWorkspaceContext}>
+                <h2 className="card-title">Questions ({questionCount})</h2>
+                <div className="quiz-context-questions">
+                  {savedQuestions?.map((question, index) => (
+                    <button
+                      key={question._id}
+                      type="button"
+                      className="btn btn-ghost"
+                      onClick={() => {
+                        const next = new URLSearchParams(searchParams);
+                        next.set('questionId', question._id);
+                        setSearchParams(next, { replace: true });
+                        if (searchParams.get('questionId') === question._id) {
+                          document.getElementById(`question-${question._id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        }
+                      }}
+                    >
+                      Question {index + 1}
+                    </button>
+                  ))}
+                </div>
+          </aside>
+        )}
         </div>
 
         {/* Delete Confirmation Modal */}

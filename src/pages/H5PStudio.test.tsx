@@ -1,3 +1,4 @@
+import type { H5PStudioContent } from '../services/api';
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -12,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   updateContent: vi.fn(),
   save: vi.fn(),
   showNotification: vi.fn(),
+  createAuthoring: vi.fn(),
   editor: { current: null as null | {
     contentId: string;
     props: {
@@ -23,8 +25,8 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../hooks/redux', () => ({ useAppSelector: () => 'test-author' }));
-vi.mock('../components/h5p/authoring/AuthoringWorkspace', () => ({ default: function MockAuthoring({ initialQuizId }: { initialQuizId?: string }) {
-  return <section aria-label="Studio AI workspace">Source: {initialQuizId || 'none'}</section>;
+vi.mock('../components/h5p/authoring/AuthoringWorkspace', () => ({ default: function MockAuthoring({ initialQuizId, sessionId }: { initialQuizId?: string; sessionId?: string }) {
+  return <section aria-label="Studio AI workspace">Source: {initialQuizId || 'none'}<span>Session: {sessionId || 'new'}</span></section>;
 } }));
 
 vi.mock('../components/h5p/StudioAssistant', () => ({ default: function MockStudioAssistant({ sessionId, initialQuizId, initialInstructions, initialMaterialIds, onSessionChange, onOpenActivity, onDirtyChange }: {
@@ -37,10 +39,10 @@ vi.mock('../components/h5p/StudioAssistant', () => ({ default: function MockStud
   <button onClick={() => onOpenActivity('content-1', true)}>Preview assistant output</button>
 </section>; } }));
 
-vi.mock('../components/h5p/StudioAIComposer', () => ({ default: function MockStudioAIComposer({ quizId, onBuildCourseQuestions }: { quizId?: string; onBuildCourseQuestions: (brief: { courseId: string; quizId: string; materialIds: string[]; instructions: string }) => void }) { const [brief, setBrief] = useState(''); return <section aria-label="Create with AI workspace"><span>Source: {quizId || 'none'}</span><label>Teaching instructions<input value={brief} onChange={event => setBrief(event.target.value)} /></label><button onClick={() => onBuildCourseQuestions({ courseId: 'course-1', quizId: 'quiz-1', materialIds: ['material-1'], instructions: 'Teach net force.' })}>Build linked course questions</button></section>; } }));
+vi.mock('../components/h5p/StudioAIComposer', () => ({ default: function MockStudioAIComposer({ quizId, contents, onBuildCourseQuestions, onOpenAuthoring, onOpenTemplateAuthoring }: { quizId?: string; contents: H5PStudioContent[]; onOpenTemplateAuthoring?: (content: H5PStudioContent) => void; onOpenAuthoring?: () => void; onBuildCourseQuestions: (brief: { courseId: string; quizId: string; materialIds: string[]; instructions: string }) => void }) { const [brief, setBrief] = useState(''); return <section aria-label="Create with AI workspace"><span>Source: {quizId || 'none'}</span><label>Teaching instructions<input value={brief} onChange={event => setBrief(event.target.value)} /></label><button onClick={() => onBuildCourseQuestions({ courseId: 'course-1', quizId: 'quiz-1', materialIds: ['material-1'], instructions: 'Teach net force.' })}>Build linked course questions</button><button onClick={onOpenAuthoring}>Open AI chat</button>{contents.filter(item => item.mainLibrary === 'H5P.ARScavenger 1.4').map(item => <button key={item.contentId} onClick={() => onOpenTemplateAuthoring?.(item)}>Open AR template in AI chat</button>)}</section>; } }));
 
-vi.mock('@lumieducation/h5p-react', () => ({
-  H5PEditorUI: forwardRef((props: {
+vi.mock('../components/h5p/CreateH5PEditorUI', () => ({
+  CreateH5PEditorUI: forwardRef((props: {
     contentId: string;
     loadContentCallback: (contentId: string) => Promise<unknown>;
     onLoaded: () => void;
@@ -71,6 +73,7 @@ vi.mock('@lumieducation/h5p-react', () => ({
 
 vi.mock('../services/api', () => ({
   ApiError: class ApiError extends Error {},
+  studioAuthoringApi: { create: mocks.createAuthoring },
   h5pEditorApi: {
     createContent: vi.fn(),
     createFromQuiz: vi.fn(),
@@ -93,6 +96,138 @@ vi.mock('../components/system-dialog/SystemDialogProvider', () => ({
 }));
 
 describe('H5PStudio', () => {
+  it('opens the selected owned AR Quick template in a saved revision chat without generating a temporary draft', async () => {
+    mocks.listContents.mockResolvedValue({ data: { contents: [{ contentId: 'ar-owned', title: 'Teacher AR', mainLibrary: 'H5P.ARScavenger 1.4', source: 'editor' }] } });
+    mocks.createAuthoring.mockResolvedValue({ data: { session: { id: 'ar-chat' } } });
+    render(<MemoryRouter initialEntries={['/h5p-studio?create=ai&courseId=course-1&quizId=quiz-1']}><H5PStudio /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open AR template in AI chat' }));
+    expect(await screen.findByRole('region', { name: 'Studio AI workspace' })).toHaveTextContent('Session: ar-chat');
+    expect(mocks.createAuthoring).toHaveBeenCalledWith(expect.objectContaining({ templateContentId: 'ar-owned', courseId: 'course-1', quizId: 'quiz-1', mode: 'explore', autoApprove: false }));
+    const input = mocks.createAuthoring.mock.calls[0][0]; expect(input.instructions).toContain('every existing enabled introduction/outro');
+    expect(input.instructions).toContain('Do not recognize markers'); expect(input.instructions).toContain('teacher answers');
+    expect(input).not.toHaveProperty('params'); expect(input).not.toHaveProperty('markers');
+  });
+
+  it('resolves an unversioned saved Dictation record before opening the owned-audio revision workspace', async () => {
+    mocks.listContents.mockResolvedValue({ data: { contents: [{ contentId: 'audio-owned', title: 'Teacher listening activity', mainLibrary: 'H5P.Dictation', source: 'editor', updatedAt: '2026-10-15' }] } });
+    mocks.getEditorModel.mockResolvedValue({ data: { model: { library: 'H5P.Dictation 1.3', metadata: { title: 'Teacher listening activity' }, params: { taskDescription: 'Listen and transcribe.' } } } });
+    mocks.createAuthoring.mockResolvedValue({ data: { session: { id: 'audio-chat' } } });
+    render(<MemoryRouter initialEntries={['/h5p-studio?contentId=audio-owned&courseId=course-1&quizId=quiz-1']}><H5PStudio /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Revise with AI' }));
+    expect(await screen.findByRole('region', { name: 'Studio AI workspace' })).toHaveTextContent('Session: audio-chat');
+    const input = mocks.createAuthoring.mock.calls[0][0];
+    expect(input).toMatchObject({ templateContentId: 'audio-owned', courseId: 'course-1', quizId: 'quiz-1', mode: 'explore', autoApprove: false });
+    expect(input.instructions).toContain('only the existing listening task instructions');
+    expect(input.instructions).toContain('transcription answers and alternatives');
+    expect(input.instructions).toContain('Do not listen to or transcribe audio');
+    expect(input.instructions).not.toContain('image choices');
+    expect(mocks.showNotification).toHaveBeenCalledWith('success', 'Saved media ready to revise', expect.stringContaining('original recordings'));
+  });
+  it('keeps a legacy unversioned Dictation 1.4 record in the existing editor path', async () => {
+    mocks.listContents.mockResolvedValue({ data: { contents: [{ contentId: 'audio-legacy', title: 'Legacy Dictation', mainLibrary: 'H5P.Dictation', source: 'editor', updatedAt: '2026-10-15' }] } });
+    mocks.getEditorModel.mockResolvedValue({ data: { model: { library: 'H5P.Dictation 1.4', metadata: { title: 'Legacy Dictation' }, params: { sentences: [{ text: 'Legacy typed answer', sample: '' }] } } } });
+    render(<MemoryRouter initialEntries={['/h5p-studio?contentId=audio-legacy']}><H5PStudio /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+    expect(screen.queryByRole('button', { name: 'Revise with AI' })).not.toBeInTheDocument();
+    expect(mocks.createAuthoring).not.toHaveBeenCalled();
+  });
+  it('adopts saved Multimedia Choice into the actual revision workspace with body-only instructions and unchanged visual target', async () => {
+    mocks.listContents.mockResolvedValue({ data: { contents: [{ contentId: 'choices-owned', title: 'Teacher image choices', mainLibrary: 'H5P.MultiMediaChoice 0.3', source: 'editor', updatedAt: '2026-10-15' }] } });
+    mocks.createAuthoring.mockResolvedValue({ data: { session: { id: 'choices-chat' } } });
+    render(<MemoryRouter initialEntries={['/h5p-studio?contentId=choices-owned&courseId=course-1&quizId=quiz-1']}><H5PStudio /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Revise with AI' }));
+    expect(await screen.findByRole('region', { name: 'Studio AI workspace' })).toHaveTextContent('Session: choices-chat');
+    expect(mocks.createAuthoring).toHaveBeenCalledWith(expect.objectContaining({ templateContentId: 'choices-owned', courseId: 'course-1', quizId: 'quiz-1', mode: 'explore', autoApprove: false, materialIds: [], objectiveIds: [], contextCourse: false }));
+    const instructions = mocks.createAuthoring.mock.calls[0][0].instructions;
+    expect(instructions).toContain('only the existing question wording in this saved Multimedia Choice');
+    expect(instructions).toContain('image choices, correct flags, option order, alternative text, child metadata, feedback, scoring and retry settings and full licenses');
+    for (const restriction of ['Do not inspect images.', 'Do not identify a visual answer.', 'Do not change the target.']) expect(instructions).toContain(restriction);
+    expect(instructions).not.toContain('card descriptions');
+    expect(mocks.showNotification).toHaveBeenCalledWith('success', 'Saved media ready to revise', expect.stringContaining('existing question body'));
+  });
+  it('opens a saved Find the Hotspot task-only revision while retaining teacher region and answer authority', async () => {
+    mocks.listContents.mockResolvedValue({ data: { contents: [{ contentId: 'find-owned', title: 'Teacher target task', mainLibrary: 'H5P.ImageHotspotQuestion 1.8', source: 'editor', updatedAt: '2026-10-15' }] } });
+    mocks.createAuthoring.mockResolvedValue({ data: { session: { id: 'find-chat' } } });
+    render(<MemoryRouter initialEntries={['/h5p-studio?contentId=find-owned&courseId=course-1&quizId=quiz-1']}><H5PStudio /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Revise with AI' }));
+    expect(await screen.findByRole('region', { name: 'Studio AI workspace' })).toHaveTextContent('Session: find-chat');
+    expect(mocks.createAuthoring).toHaveBeenCalledWith(expect.objectContaining({ templateContentId: 'find-owned', courseId: 'course-1', quizId: 'quiz-1', mode: 'explore', autoApprove: false,
+      materialIds: [], objectiveIds: [], contextCourse: false, instructions: expect.stringContaining('only the existing task instructions') }));
+    expect(mocks.createAuthoring.mock.calls[0][0].instructions).toContain('figures, coordinates, correct flags, order, feedback, popup settings, localization and full licenses');
+    expect(mocks.createAuthoring.mock.calls[0][0].instructions).toContain('Do not inspect the image, identify a visual answer or change the target');
+  });
+  it('adopts an owned pairing into a real revision chat with task-only instructions and stable uncertain retry', async () => {
+    mocks.listContents.mockResolvedValue({ data: { contents: [{ contentId: 'pair-owned', title: 'Teacher matching task', mainLibrary: 'H5P.ImagePair 1.4', source: 'editor', updatedAt: '2026-10-14' }] } });
+    mocks.createAuthoring.mockRejectedValueOnce(new Error('Temporary adoption failure')).mockResolvedValueOnce({ data: { session: { id: 'pair-chat' } } });
+    render(<MemoryRouter initialEntries={['/h5p-studio?contentId=pair-owned&courseId=course-1&quizId=quiz-1']}><H5PStudio /></MemoryRouter>);
+    const button = await screen.findByRole('button', { name: 'Revise with AI' }); fireEvent.click(button);
+    await waitFor(() => expect(mocks.showNotification).toHaveBeenCalledWith('error', 'AI revision could not open', 'Temporary adoption failure'));
+    fireEvent.click(button);
+    expect(await screen.findByRole('region', { name: 'Studio AI workspace' })).toHaveTextContent('Session: pair-chat');
+    expect(mocks.createAuthoring).toHaveBeenCalledWith(expect.objectContaining({ templateContentId: 'pair-owned', courseId: 'course-1', quizId: 'quiz-1', mode: 'explore', autoApprove: false,
+      materialIds: [], objectiveIds: [], contextCourse: false, instructions: expect.stringContaining('only the existing pairing task instructions') }));
+    expect(mocks.createAuthoring.mock.calls[0][0].instructions).toContain('images, matching associations, order, alternative text, copyright, retry setting and licenses');
+    expect(mocks.createAuthoring.mock.calls[1][0]).toEqual(mocks.createAuthoring.mock.calls[0][0]);
+  });
+  it('adopts an owned comparison into a real revision chat with description-only instructions and stable uncertain retry', async () => {
+    mocks.listContents.mockResolvedValue({ data: { contents: [{ contentId: 'jux-owned', title: 'Teacher before and after', mainLibrary: 'H5P.ImageJuxtaposition 1.5', source: 'editor', updatedAt: '2026-10-14' }] } });
+    mocks.createAuthoring.mockRejectedValueOnce(new Error('Temporary adoption failure')).mockResolvedValueOnce({ data: { session: { id: 'jux-chat' } } });
+    render(<MemoryRouter initialEntries={['/h5p-studio?contentId=jux-owned&courseId=course-1&quizId=quiz-1']}><H5PStudio /></MemoryRouter>);
+    const button = await screen.findByRole('button', { name: 'Revise with AI' }); fireEvent.click(button);
+    await waitFor(() => expect(mocks.showNotification).toHaveBeenCalledWith('error', 'AI revision could not open', 'Temporary adoption failure'));
+    fireEvent.click(button);
+    expect(await screen.findByRole('region', { name: 'Studio AI workspace' })).toHaveTextContent('Session: jux-chat');
+    expect(mocks.createAuthoring).toHaveBeenCalledWith(expect.objectContaining({ templateContentId: 'jux-owned', courseId: 'course-1', quizId: 'quiz-1', mode: 'explore', autoApprove: false,
+      materialIds: [], objectiveIds: [], contextCourse: false, instructions: expect.stringContaining('only the existing comparison reading description') }));
+    expect(mocks.createAuthoring.mock.calls[0][0].instructions).toContain('both images, their before/after assignment, labels, alternative text, slider settings and licenses');
+    expect(mocks.createAuthoring.mock.calls[1][0]).toEqual(mocks.createAuthoring.mock.calls[0][0]);
+  });
+  it('adopts a selected saved Hotspots resource with reading-only instructions while keeping protected coordinates and media', async () => {
+    mocks.listContents.mockResolvedValue({ data: { contents: [{ contentId: 'hot-owned', title: 'Teacher popup reading', mainLibrary: 'H5P.ImageHotspots 1.10', source: 'editor', updatedAt: '2026-10-14' }] } });
+    mocks.createAuthoring.mockResolvedValue({ data: { session: { id: 'hot-chat' } } });
+    render(<MemoryRouter initialEntries={['/h5p-studio?contentId=hot-owned&courseId=course-1&quizId=quiz-1']}><H5PStudio /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Revise with AI' }));
+    expect(await screen.findByRole('region', { name: 'Studio AI workspace' })).toHaveTextContent('Session: hot-chat');
+    expect(mocks.createAuthoring).toHaveBeenCalledWith(expect.objectContaining({ templateContentId: 'hot-owned', courseId: 'course-1', quizId: 'quiz-1', mode: 'explore', autoApprove: false,
+      materialIds: [], objectiveIds: [], contextCourse: false, instructions: expect.stringContaining('existing popup headers and reading text') }));
+    expect(mocks.createAuthoring.mock.calls[0][0].instructions).toContain('coordinates, icons, order, alternative text and settings');
+  });
+  it('opens a protected saved Agamotto revision chat with reading-text instructions and source context', async () => {
+    mocks.listContents.mockResolvedValue({ data: { contents: [{ contentId: 'ag-owned', title: 'Saved sequence', mainLibrary: 'H5P.Agamotto 1.6', source: 'editor', updatedAt: '2026-10-14' }] } });
+    mocks.createAuthoring.mockResolvedValue({ data: { session: { id: 'ag-chat' } } });
+    render(<MemoryRouter initialEntries={['/h5p-studio?contentId=ag-owned&courseId=course-1&quizId=quiz-1']}><H5PStudio /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Revise with AI' }));
+    expect(await screen.findByRole('region', { name: 'Studio AI workspace' })).toHaveTextContent('Session: ag-chat');
+    expect(mocks.createAuthoring).toHaveBeenCalledWith(expect.objectContaining({ templateContentId: 'ag-owned', quizId: 'quiz-1', courseId: 'course-1', mode: 'explore', autoApprove: false, instructions: expect.stringContaining('heading, item labels and reading descriptions') }));
+    expect(mocks.createAuthoring.mock.calls[0][0].instructions).toContain('preserving its images, order, alternative text and slider settings');
+  });
+  it('adopts only the selected saved Memory Game into a revision chat with a stable request and explicit source context', async () => {
+    mocks.listContents.mockResolvedValue({ data: { contents: [{ contentId: 'memory-owned', title: 'Saved memory', mainLibrary: 'H5P.MemoryGame', source: 'editor', updatedAt: '2026-10-14' }] } });
+    mocks.createAuthoring.mockRejectedValueOnce(new Error('Temporary adoption failure')).mockResolvedValueOnce({ data: { session: { id: 'memory-chat' } } });
+    render(<MemoryRouter initialEntries={['/h5p-studio?contentId=memory-owned&courseId=course-1&quizId=quiz-1']}><H5PStudio /></MemoryRouter>);
+    const button = await screen.findByRole('button', { name: 'Revise with AI' }); fireEvent.click(button);
+    await waitFor(() => expect(mocks.showNotification).toHaveBeenCalledWith('error', 'AI revision could not open', 'Temporary adoption failure'));
+    fireEvent.click(button); const workspace = await screen.findByRole('region', { name: 'Studio AI workspace' });
+    expect(workspace).toHaveTextContent('Session: memory-chat'); expect(workspace).toHaveTextContent('Source: quiz-1');
+    expect(mocks.createAuthoring.mock.calls[0][0]).toMatchObject({ templateContentId: 'memory-owned', courseId: 'course-1', quizId: 'quiz-1', materialIds: [], objectiveIds: [], contextCourse: false, autoApprove: false, mode: 'explore', requestId: expect.stringMatching(/^[a-f\d-]{36}$/i) });
+    expect(mocks.createAuthoring.mock.calls[1][0]).toEqual(mocks.createAuthoring.mock.calls[0][0]);
+    expect(mocks.createAuthoring.mock.calls[0][0].instructions).toContain('preserving its media and matching');
+  });
+  it('requires saving dirty Memory edits before adopting its committed media version', async () => {
+    mocks.listContents.mockResolvedValue({ data: { contents: [{ contentId: 'memory-owned', title: 'Saved memory', mainLibrary: 'H5P.MemoryGame', source: 'editor', updatedAt: '2026-10-14' }] } });
+    render(<MemoryRouter initialEntries={['/h5p-studio?contentId=memory-owned']}><H5PStudio /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+    fireEvent.change(screen.getByLabelText('H5P title'), { target: { value: 'Unsaved revised memory' } });
+    expect(screen.getByRole('button', { name: 'Revise with AI' })).toBeDisabled(); expect(mocks.createAuthoring).not.toHaveBeenCalled();
+  });
+  it('does not offer template adoption for an unrelated saved type or new blank content', async () => {
+    const view = render(<MemoryRouter initialEntries={['/h5p-studio?contentId=content-1']}><H5PStudio /></MemoryRouter>);
+    await screen.findByRole('button', { name: 'Download' }); expect(screen.queryByRole('button', { name: 'Revise with AI' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Create with AI' })); expect(await screen.findByRole('region', { name: 'Studio AI workspace' })).toHaveTextContent('Session: new');
+    expect(mocks.createAuthoring).not.toHaveBeenCalled(); view.unmount();
+    render(<MemoryRouter initialEntries={['/h5p-studio?contentId=new']}><H5PStudio /></MemoryRouter>);
+    await screen.findByTestId('h5p-editor'); expect(screen.queryByRole('button', { name: 'Revise with AI' })).not.toBeInTheDocument();
+  });
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.getSourceStatus.mockResolvedValue({ data: { source: { state: 'standalone' } } });
@@ -245,6 +380,16 @@ it('carries a unified course brief into the linked course assistant', async () =
   expect(assistant).toHaveTextContent('Source: quiz-1');
   expect(assistant).toHaveTextContent('Materials: material-1');
   expect(screen.getByLabelText('Course task')).toHaveValue('Teach net force.');
+});
+
+it('opens the existing native AI workspace from Quick without creating a session or silently transferring its brief', async () => {
+  render(<MemoryRouter initialEntries={['/h5p-studio?create=ai&courseId=course-1&quizId=quiz-1']}><H5PStudio /></MemoryRouter>);
+  fireEvent.change(await screen.findByLabelText('Teaching instructions'), { target: { value: 'An unsubmitted Quick Audio brief.' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Open AI chat' }));
+  expect(await screen.findByRole('region', { name: 'Studio AI workspace' })).toBeVisible();
+  expect(screen.getByRole('region', { name: 'Studio AI workspace' })).toHaveTextContent('Source: quiz-1');
+  expect(mocks.createAuthoring).not.toHaveBeenCalled();
+  expect(screen.queryByRole('region', { name: 'Assistant workspace' })).not.toBeInTheDocument();
 });
 
 it('preserves legacy quick-activity URLs and offers secondary blank and import actions', async () => {

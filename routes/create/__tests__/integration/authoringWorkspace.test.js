@@ -1053,7 +1053,7 @@ describe('durable Studio authoring', () => {
 
  test('text-only conversations get stable draft storage and no fabricated material selection', async () => {
    const owner = String(new mongoose.Types.ObjectId());
-   const body = { requestId: randomUUID(), instructions: 'Brainstorm two introductory mechanics objectives and one practice question.' };
+   const body = { requestId: randomUUID(), instructions: 'Brainstorm two introductory mechanics objectives and one practice question. Let me review the plan first.' };
    const created = await createAuthoringSession(owner, body);
    const planned = await settle(owner, created.id);
    expect(planned.error).toBe('');
@@ -1067,7 +1067,7 @@ describe('durable Studio authoring', () => {
  test('owned objective context is available to clarification and cross-owner references are rejected', async () => {
    const f = await fixture();
    const loId = String(f.quiz.learningObjectives[0] || (await Objective.findOne({ quiz: f.quiz._id }))._id);
-   const body = { requestId: randomUUID(), objectiveIds: [loId], instructions: 'Use this objective for a first-year practice activity.' };
+   const body = { requestId: randomUUID(), objectiveIds: [loId], instructions: 'Use this objective for a first-year practice activity. Let me review the plan first.' };
    const created = await createAuthoringSession(f.owner, body);
    await settle(f.owner, created.id);
    expect(assess.mock.calls[0][0].instructions).toContain('Explain evaporation.');
@@ -1142,7 +1142,7 @@ test('context-only exploration does not manufacture a build instruction', async 
 test('keeps an explicit initial build request while a later message only clarifies the count', async () => {
   const f = await fixture();
   agent.mockResolvedValueOnce({ action: 'reply', reply: 'Confirm the intended question count first.', clarification: [] });
-  const created = await createAuthoringSession(f.owner, { ...f.body, mode: 'explore', instructions: 'Create 5 introductory practice questions.' });
+  const created = await createAuthoringSession(f.owner, { ...f.body, mode: 'build', instructions: 'Create 5 introductory practice questions. Let me review the plan first.' });
   const waiting = await settle(f.owner, created.id);
   expect(waiting.mode).toBe('build'); expect(waiting.assistant).toBeNull();
   agent.mockImplementationOnce(async options => {
@@ -1189,12 +1189,12 @@ test('a named instructor exclusion cannot carry an earlier selected material int
 });
 
 test.each([
-  { text: '不要生成题目，先讨论教学方法。' },
+  { text: '不要生成题目，先讨论教学方法。', mode: 'explore' },
   { text: 'Explore the teaching approach with me.', mode: 'explore' }
 ])('withdraws saved build intent when the instructor chooses discussion: $text', async change => {
   const f = await fixture();
   agent.mockResolvedValueOnce({ action: 'reply', reply: 'Let us clarify the activity first.', clarification: [] });
-  const created = await createAuthoringSession(f.owner, { ...f.body, mode: 'explore', instructions: 'Create 5 introductory practice questions.' });
+  const created = await createAuthoringSession(f.owner, { ...f.body, mode: 'build', instructions: 'Create 5 introductory practice questions. Let me review the plan first.' });
   const waiting = await settle(f.owner, created.id);
   expect(waiting.mode).toBe('build');
   agent.mockResolvedValueOnce({ action: 'reply', reply: 'We can discuss teaching choices first.', clarification: [] });
@@ -1215,7 +1215,7 @@ test('a queued count clarification inherits the build intent established by the 
   const f = await fixture();
   let release; const blocked = new Promise(resolve => { release = resolve; });
   agent.mockImplementationOnce(async () => { await blocked; return { action: 'reply', reply: 'Confirm the desired activity size.', clarification: [] }; });
-  const created = await createAuthoringSession(f.owner, { ...f.body, mode: 'explore',
+  const created = await createAuthoringSession(f.owner, { ...f.body, mode: 'build',
     instructions: 'Create 5 introductory practice questions. Let me review the plan first.' });
   const queued = await authoringCommand(f.owner, created.id, 'message', { requestId: randomUUID(), revision: created.revision,
     delivery: 'queue', text: '将总题数改为3道题。' });
@@ -1410,4 +1410,32 @@ test('single-question revisions continue to receive previously saved exclusions'
   expect(generate.mock.calls[0][0].customPrompt).toContain('Do not assess condensation.');
   expect(generate).toHaveBeenCalledTimes(1);
   expect(generate.mock.calls[0][0].customPrompt).toContain('Original question 1?');
+});
+
+test('an autonomous Build request plans and starts generation without an approval stop', async () => {
+  const f = await fixture();
+  const created = await createAuthoringSession(f.owner, { ...f.body, mode: 'build', instructions: 'Create a short self-check on evaporation for first-years.' });
+  const result = await settle(f.owner, created.id);
+  const session = await Session.findById(created.id).lean();
+  expect(session.workflow).toMatchObject({ target: 'questions', autoContinue: true, autonomous: true });
+  expect(start).toHaveBeenCalledTimes(1);
+  expect({ approved: approve.mock.calls.length, status: result.status, error: result.error }).toMatchObject({ approved: 1 });
+  // The requirement check is not purchased: an autonomous build never stops on it.
+  expect(assess).not.toHaveBeenCalled();
+});
+
+test('an autonomous build delivers its checked questions when a few cannot pass instead of failing', async () => {
+  const f = await fixture();
+  approve.mockImplementationOnce(async (_user, id) => {
+    const value = legacy.get(id);
+    Object.assign(value, { status: 'failed', phase: 'generating', errorCode: 'ASSISTANT_QUESTION_BATCH_FAILED', quizId: String(f.quiz._id),
+      generation: { published: true, readyCount: 1, totalQuestions: 2, items: [{ index: 0, status: 'ready' }, { index: 1, status: 'failed', code: 'ARITHMETIC_FALSE_EQUALITY' }] } });
+    return value;
+  });
+  const created = await createAuthoringSession(f.owner, { ...f.body, mode: 'build', instructions: 'Create a short self-check on evaporation for first-years.' });
+  const result = await settle(f.owner, created.id);
+  expect(result.error).toBe('');
+  expect(result.status).toBe('ready');
+  expect(result.currentVersionId).toBeTruthy();
+  expect(result.messages.at(-1).text).toMatch(/1 planned question could not pass a definite check and was left out/);
 });

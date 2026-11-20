@@ -4,7 +4,7 @@ Coverage tools show how course evidence flows into objectives and questions. The
 
 ## Coverage Map
 
-Choose **Coverage Map** beside the numbered Learning Object steps to inspect relationships among assigned materials, learning objectives, evidence, and generated questions. It is a supporting quality tool, not Step 5. Use it after objectives are created and again after question generation; **Return to** takes you back to the workflow step you were using.
+Choose **Coverage Map** in the Quiz header, above the five workflow steps, to inspect relationships among assigned materials, learning objectives, evidence, and generated questions. This supporting quality tool is available after you create learning objectives. Use it again after question generation. **Return to** in the header takes you back to the workflow step you were using.
 
 In Graph view, CREATE fits the complete map into the canvas when Coverage Map becomes visible. Drag nodes to rearrange the map, pan or zoom the canvas, select a node to inspect its properties and direct relationships, and double-click a node to isolate its one-hop neighborhood. Use Node Labels and Relationship Types to filter the map, search for a visible entity, and choose **Show complete map** to reset exploration and fit all nodes back into view. Evidence nodes with a resolved material can open the cited source.
 

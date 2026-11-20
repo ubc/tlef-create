@@ -173,3 +173,31 @@ it('explains unrecorded earlier executions even when all tracked calls reported 
   expect(within(usage).getByText('2 earlier executions have no token usage record and are excluded from this total.')).toBeVisible();
   expect(within(usage).getByText('Recorded total').nextElementSibling).toHaveTextContent((25000).toLocaleString());
 });
+
+it('groups operations into stages, merges repeated steps and shows question progress', () => {
+  const op = (id: string, name: string, label: string, extra: Record<string, unknown> = {}) => ({ id, runId: 'run1', name, label,
+    status: 'completed' as const, startedAt: `2026-10-02T12:00:${id.padStart(2, '0')}Z`, durationMs: 1000, ...extra });
+  const session = sessionWithUsage(reportedUsage());
+  session.run!.status = 'running';
+  session.operations = [op('1', 'agent_decision', 'Choose the next teaching step'), op('2', 'agent_decision', 'Choose the next teaching step'),
+    op('3', 'propose_objectives', 'Brainstorm observable learning objectives'), op('4', 'propose_plan', 'Plan distinct question tasks'),
+    op('5', 'generate_question', 'Question 1 · generate and check'), op('6', 'review_question', 'Check answer, instructions and feedback', { parentId: '5' }),
+    op('7', 'generate_question', 'Question 2 · generate and check', { status: 'running', durationMs: undefined })];
+  session.assistant = { events: [], generation: { readyCount: 1, totalQuestions: 2, items: [
+    { index: 0, status: 'ready' }, { index: 1, status: 'generating', phase: 'generate_and_review' }] } } as unknown as AuthoringSession['assistant'];
+  render(<AuthoringProgress session={session} connected />);
+  expect(screen.getByRole('status')).toHaveTextContent('Writing questions · 1 of 2 checked');
+  expect(screen.getByRole('status')).toHaveTextContent('Question 2 · Generate question · run checks');
+  const stages = screen.getByRole('list', { name: 'Stages' });
+  expect(within(stages).getByText('Questions').closest('li')).toHaveAttribute('aria-current', 'step');
+  expect(within(stages).getByText('Plan').closest('li')).toHaveClass('is-done');
+  expect(within(screen.getByRole('list', { name: 'Question progress' })).getAllByRole('listitem')).toHaveLength(2);
+  openTaskSteps();
+  const understand = screen.getByRole('region', { name: 'Understand the request' });
+  expect(within(understand).getAllByText('Choose the next teaching step')).toHaveLength(1);
+  expect(understand).toHaveTextContent('×2');
+  expect(screen.getByRole('region', { name: 'Learning objectives' })).toHaveTextContent('Brainstorm observable learning objectives');
+  const questions = screen.getByRole('region', { name: 'Write and check questions' });
+  expect(questions).toHaveTextContent('Question 1 · Checked');
+  expect(questions).toHaveTextContent('Check answer, instructions and feedback');
+});

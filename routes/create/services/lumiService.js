@@ -1,3 +1,10 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { arScavengerLinkSupportScript } from './arScavengerLinkSupport.js';
+import { ownedImageDescriptionEditorSupportURLs } from './ownedImageDescriptionEditorCompatibility.js';
+import { installImageMultipleHotspotQuestionEditorSemantics, IMAGE_MULTIPLE_HOTSPOT_QUESTION_EDITOR_SUPPORT_URL } from './imageMultipleHotspotQuestionEditorSemantics.js';
+import express from 'express';
+import { createLumiContentFileRouter } from './h5pLumiContentFileRouter.js';
+import { installImageSequencingEditorSemantics, IMAGE_SEQUENCING_EDITOR_SUPPORT_URL } from './imageSequencingEditorSemantics.js';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
@@ -6,6 +13,18 @@ import H5PContent from '../models/H5PContent.js';
 import { getStudioCatalog } from './h5pStudioCatalog.js';
 import { H5P_CORE_API, H5P_CORE_VERSION, H5P_CORE_SCRIPTS, H5P_CORE_STYLES, H5P_RUNTIME_REVISION } from '../config/h5pRuntime.js';
 import { questionSetNavigationStyles } from './h5pPreviewStylesService.js';
+import { isSpeechH5PLibrary, speechRecognitionSupportScript } from './h5pSpeechSupport.js';
+import { summaryRetrySupportScript } from './h5pSummarySupport.js';
+import { interactiveBookNavigationSupportScript } from './h5pInteractiveBookSupport.js';
+import { sandboxStorageSupportScript } from './h5pSandboxStorageSupport.js';
+import { imageJuxtapositionAccessibilitySupportScript } from './h5pImageJuxtapositionSupport.js';
+import { installImagePairEditorSemantics, IMAGE_PAIR_EDITOR_SUPPORT_URL } from './imagePairEditorSemantics.js';
+import { installImageHotspotQuestionEditorSemantics, IMAGE_HOTSPOT_QUESTION_EDITOR_SUPPORT_URL } from './imageHotspotQuestionEditorSemantics.js';
+import { installMultimediaChoiceEditorSemantics, MULTIMEDIA_CHOICE_EDITOR_SUPPORT_URL } from './multimediaChoiceEditorSemantics.js';
+import { audioDictationServerSemantics, installAudioDictationEditorSemantics, AUDIO_DICTATION_EDITOR_SUPPORT_URL } from './audioDictationEditorSemantics.js';
+import { installAudioDictationPackageCompatibility } from './audioDictationPackageCompatibility.js';
+import { installH5PNativePackageLibraryFilter } from './h5pNativePackageLibraryFilter.js';
+import { prepareArScavengerPreviewDocument } from './arScavengerPreviewPolicy.js';
 
 // Use createRequire for CJS packages
 const require = createRequire(import.meta.url);
@@ -64,9 +83,10 @@ function prepareRuntimeAssets(assets = [], kind = 'scripts') {
 }
 
 function prepareEditorModel(model) {
+  const descriptionSupport = ownedImageDescriptionEditorSupportURLs(getStudioCatalog().libraries);
   return {
     ...model,
-    scripts: prepareRuntimeAssets(model.scripts),
+    scripts: prepareRuntimeAssets([...new Set([...(model.scripts || []), IMAGE_PAIR_EDITOR_SUPPORT_URL, IMAGE_HOTSPOT_QUESTION_EDITOR_SUPPORT_URL, MULTIMEDIA_CHOICE_EDITOR_SUPPORT_URL, AUDIO_DICTATION_EDITOR_SUPPORT_URL, IMAGE_SEQUENCING_EDITOR_SUPPORT_URL, IMAGE_MULTIPLE_HOTSPOT_QUESTION_EDITOR_SUPPORT_URL, ...descriptionSupport])]),
     styles: prepareRuntimeAssets(model.styles, 'styles'),
     integration: {
       ...model.integration,
@@ -74,7 +94,7 @@ function prepareEditorModel(model) {
         ...model.integration?.editor,
         assets: {
           ...model.integration?.editor?.assets,
-          js: prepareRuntimeAssets(model.integration?.editor?.assets?.js),
+          js: prepareRuntimeAssets([...new Set([...(model.integration?.editor?.assets?.js || []), IMAGE_PAIR_EDITOR_SUPPORT_URL, IMAGE_HOTSPOT_QUESTION_EDITOR_SUPPORT_URL, MULTIMEDIA_CHOICE_EDITOR_SUPPORT_URL, AUDIO_DICTATION_EDITOR_SUPPORT_URL, IMAGE_SEQUENCING_EDITOR_SUPPORT_URL, IMAGE_MULTIPLE_HOTSPOT_QUESTION_EDITOR_SUPPORT_URL, ...descriptionSupport])]),
           css: prepareRuntimeAssets(model.integration?.editor?.assets?.css, 'styles')
         }
       }
@@ -82,11 +102,17 @@ function prepareEditorModel(model) {
   };
 }
 
+const arPlayerContext = new AsyncLocalStorage();
+
 // The package's demo renderer adds an unstyled, malformed Download link and
 // omits the mobile viewport. Keep the player document limited to native H5P.
 export function renderPlayerPage(model) {
+  const arDocument = arPlayerContext.getStore();
+  const arProfile = arDocument ? prepareArScavengerPreviewDocument(arDocument) : null;
   const escapeAttribute = value => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
   const integration = JSON.stringify(model.integration).replace(/</g, '\\u003c');
+  const speechContent = Object.values(model.integration?.contents || {}).find(content => isSpeechH5PLibrary(content.library));
+  const comparisonContent = Object.values(model.integration?.contents || {}).find(content => content.library === 'H5P.ImageJuxtaposition 1.5');
   return `<!doctype html>
 <html class="h5p-iframe" lang="en">
 <head>
@@ -95,8 +121,14 @@ export function renderPlayerPage(model) {
   <title>H5P activity preview</title>
   ${prepareRuntimeAssets(model.styles, 'styles').map(style => `<link rel="stylesheet" href="${escapeAttribute(style)}">`).join('\n  ')}
   <style>${questionSetNavigationStyles}</style>
+  <script>${sandboxStorageSupportScript()}</script>
+  ${arProfile?.popups ? `<script>${arScavengerLinkSupportScript(arProfile.linkURLs)}</script>` : ''}
   ${prepareRuntimeAssets(insertH5PJQueryBridge(model.scripts)).map(script => `<script src="${escapeAttribute(script)}"></script>`).join('\n  ')}
   <script>window.H5PIntegration = ${integration};</script>
+  ${speechContent ? `<script>${speechRecognitionSupportScript(speechContent.library)}</script>` : ''}
+  <script>${summaryRetrySupportScript()}</script>
+  <script>${interactiveBookNavigationSupportScript()}</script>
+  ${comparisonContent ? `<script>${imageJuxtapositionAccessibilitySupportScript(comparisonContent.library)}</script>` : ''}
 </head>
 <body><div class="h5p-content" data-content-id="${escapeAttribute(model.contentId)}"></div></body>
 </html>`;
@@ -241,12 +273,27 @@ async function createLumiRuntime() {
     temporaryStorage,
     undefined,
     undefined,
-    { permissionSystem: new CreateH5PPermissionSystem() }
+    {
+      permissionSystem: new CreateH5PPermissionSystem(),
+      customization: {
+        alterLibrarySemantics: (library, semantics) => audioDictationServerSemantics(library, semantics,
+          getStudioCatalog().libraries.get('H5P.Dictation 1.3')?.descriptor)
+      }
+    }
   );
   // The React/web-component integration consumes the editor model directly.
   // Include the jQuery bridge in both the host page and editor iframe before
   // the H5P core scripts initialize.
   h5pEditor.setRenderer(prepareEditorModel);
+  installImagePairEditorSemantics(h5pEditor, () => getStudioCatalog().libraries.get('H5P.ImagePair 1.4')?.descriptor);
+  installImageHotspotQuestionEditorSemantics(h5pEditor, () => getStudioCatalog().libraries.get('H5P.ImageHotspotQuestion 1.8')?.descriptor);
+  installMultimediaChoiceEditorSemantics(h5pEditor, () => getStudioCatalog().libraries.get('H5P.MultiMediaChoice 0.3')?.descriptor);
+  installImageMultipleHotspotQuestionEditorSemantics(h5pEditor, () => getStudioCatalog().libraries.get('H5P.ImageMultipleHotspotQuestion 1.0')?.descriptor);
+  installImageSequencingEditorSemantics(h5pEditor, () => getStudioCatalog().libraries.get('H5P.ImageSequencing 1.1')?.descriptor);
+  installAudioDictationEditorSemantics(h5pEditor, () => getStudioCatalog().libraries.get('H5P.Dictation 1.3')?.descriptor);
+  installAudioDictationPackageCompatibility(h5pEditor.packageExporter,
+    () => getStudioCatalog().libraries.get('H5P.Dictation 1.3')?.descriptor);
+  installH5PNativePackageLibraryFilter(h5pEditor.packageExporter, config);
 
   // The Hub must agree with AI authoring about usable versions. Otherwise its
   // automatic save-time upgrade can move a healthy draft onto missing assets
@@ -336,10 +383,20 @@ export async function importH5PContent(h5pFilePath, user = systemUser) {
  * @param {string} contentId - Lumi content ID
  * @returns {string} HTML string
  */
-export async function renderContent(contentId, user = systemUser, options) {
+export async function renderContent(contentId, user = systemUser, options, verifiedArDocument) {
   const { h5pPlayer: readyPlayer } = await waitForLumiRuntime();
 
-  let html = await readyPlayer.render(contentId, user, 'en', options);
+  let renderOptions = options;
+  if (verifiedArDocument) {
+    const profile = prepareArScavengerPreviewDocument(verifiedArDocument);
+    if (!profile.camera) throw Object.assign(new Error('AR preview verification is required.'), { code: 'AR_PREVIEW_UNSAFE', status: 422 });
+    // Per-call native overrides prevent a concurrent Studio edit from swapping
+    // different parameters into the just-authorized camera-enabled response.
+    renderOptions = { ...options, parametersOverride: structuredClone(profile.document.parameters),
+      metadataOverride: structuredClone(profile.document.metadata) };
+  }
+  let html = await arPlayerContext.run(verifiedArDocument, () => readyPlayer.render(contentId, user, 'en', renderOptions));
+  if (verifiedArDocument) prepareArScavengerPreviewDocument(verifiedArDocument);
 
   if (typeof html === 'string') {
     // When rendered inside Canvas LTI iframe, relative paths go to :7737 instead of :8051
@@ -382,11 +439,15 @@ export function getH5PExpressRouter() {
     throw new Error('Lumi H5P server not initialized.');
   }
 
-  return H5PExpress.h5pAjaxExpressRouter(
+  const router = express.Router();
+  router.use(createLumiContentFileRouter(h5pEditor));
+  router.use(H5PExpress.h5pAjaxExpressRouter(
     h5pEditor,
     H5P_CORE_DIR,
-    H5P_EDITOR_CORE_DIR
-  );
+    H5P_EDITOR_CORE_DIR,
+    { routeGetContentFile: false, routeGetTemporaryContentFile: false }
+  ));
+  return router;
 }
 
 export function getSystemUser() {

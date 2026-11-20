@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { QUESTION_TYPES } from '../config/constants.js';
 
 const systemPromptTemplateSchema = new mongoose.Schema({
   approach: {
@@ -34,7 +35,7 @@ const systemPromptTemplateSchema = new mongoose.Schema({
   questionTypeRules: {
     allowedTypes: [{
       type: String,
-      enum: ['multiple-choice', 'true-false', 'flashcard', 'guess-the-answer', 'summary', 'discussion', 'matching', 'ordering', 'cloze', 'mark-the-words', 'single-choice-set', 'essay', 'question-set', 'free-text', 'open-ended', 'simple-multi-choice', 'sort-paragraphs', 'crossword', 'dictation', 'arithmetic-quiz', 'branching-scenario', 'documentation-tool']
+      enum: Object.values(QUESTION_TYPES)
     }],
 
     // Recommended distribution

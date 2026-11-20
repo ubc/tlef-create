@@ -276,7 +276,7 @@ ${jsTags}
 ${cssTags}
 </head>
 <body>
-  <div class="questions-container">
+  <div class="questions-container h5p-container">
 ${questionBlocks.join('\n')}
   </div>
 

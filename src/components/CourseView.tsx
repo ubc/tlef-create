@@ -1,15 +1,13 @@
 import { useParams, useNavigate } from 'react-router-dom';
 import { useState, useEffect, useRef } from 'react';
 import MaterialUpload from './MaterialUpload';
-import CoursePromptSettings from './CoursePromptSettings';
 import CourseStudioActivities from './h5p/CourseStudioActivities';
-import { ArrowLeft, ArrowRight, Plus, Settings, Trash2 } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Plus, Trash2 } from 'lucide-react';
 import { foldersApi, materialsApi, Material, Quiz, ApiError } from '../services/api';
 import { usePubSub } from '../hooks/usePubSub';
 import { useAppDispatch } from '../hooks/redux';
 import { createQuiz } from '../store/slices/quizSlice';
 import { useSystemDialog } from './system-dialog/SystemDialogProvider';
-import WorkflowStepper, { WorkflowStep } from './workflow/WorkflowStepper';
 import '../styles/components/CourseView.css';
 
 interface QuizData {
@@ -41,18 +39,17 @@ const CourseView = () => {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [isCreatingQuiz, setIsCreatingQuiz] = useState(false);
-  const [selectedCourseStep, setSelectedCourseStep] = useState<string | null>(null);
+  const [quizSearch, setQuizSearch] = useState('');
 
   const pollingIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const hasNotifiedRef = useRef(false);
-  const materialsSectionRef = useRef<HTMLDivElement | null>(null);
-  const quizzesSectionRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (courseId) {
       // Reset loading state when switching courses
       setLoading(true);
       setError(null);
+      setQuizSearch('');
       loadCourseData();
     }
   }, [courseId]);
@@ -452,159 +449,34 @@ const CourseView = () => {
   const failedMaterialCount = materials.filter(material => material.processingStatus === 'failed').length;
 
   const getQuizStage = (quiz: QuizData) => {
+    if (quiz.questionCount > 0) {
+      return { step: 5, tab: 'preview', label: 'Preview and export' };
+    }
     if (completedMaterialCount === 0) {
       return {
         step: 1,
         tab: 'materials',
-        label: failedMaterialCount > 0 ? 'Retry course material' : 'Assign ready materials',
-        detail: failedMaterialCount > 0
-          ? 'Retry the failed course source before continuing this quiz.'
-          : 'Add and process course content before continuing this quiz.'
+        label: failedMaterialCount > 0 ? 'Retry course material' : 'Assign ready materials'
       };
     }
     if (!quiz.progress?.materialsAssigned) {
-      return { step: 1, tab: 'materials', label: 'Assign materials', detail: 'Choose the sources for this quiz.' };
+      return { step: 1, tab: 'materials', label: 'Assign materials' };
     }
     if (!quiz.progress?.objectivesSet) {
-      return { step: 2, tab: 'objectives', label: 'Create learning objectives', detail: 'Define the outcomes this quiz should address.' };
+      return { step: 2, tab: 'objectives', label: 'Create learning objectives' };
     }
-    if (!quiz.progress?.questionsGenerated && quiz.questionCount === 0) {
-      return {
-        step: 3,
-        tab: 'generation',
-        label: quiz.progress?.planGenerated ? 'Generate your questions' : 'Plan and generate questions',
-        detail: quiz.progress?.planGenerated
-          ? 'Review the saved question plan, then start generation.'
-          : 'Choose the activity format and question mix, then generate.'
-      };
-    }
-    if (!quiz.progress?.reviewCompleted) {
-      return { step: 4, tab: 'review', label: 'Review generated questions', detail: `Check ${quiz.questionCount} question${quiz.questionCount === 1 ? '' : 's'} before delivery.` };
-    }
-    return { step: 5, tab: 'preview', label: 'Preview and export', detail: 'Experience the final activity and choose a delivery format.' };
+    return {
+      step: 3,
+      tab: 'generation',
+      label: quiz.progress?.planGenerated ? 'Generate your questions' : 'Plan and generate questions'
+    };
   };
 
-  const recommendedQuiz = course.quizzes
-    .map(quiz => ({ quiz, stage: getQuizStage(quiz) }))
-    .sort((a, b) => a.stage.step - b.stage.step)[0];
-
-  const courseWorkflowSteps: WorkflowStep[] = [
-    {
-      id: 'details',
-      label: 'Course details',
-      detail: 'Complete',
-      state: 'complete'
-    },
-    {
-      id: 'materials',
-      label: 'Course materials',
-      detail: completedMaterialCount > 0
-        ? `Ready · ${completedMaterialCount} source${completedMaterialCount === 1 ? '' : 's'}`
-        : processingMaterialCount > 0
-          ? `Processing · ${processingMaterialCount}`
-          : failedMaterialCount > 0 ? 'Needs attention' : 'Add source content',
-      state: completedMaterialCount > 0 ? 'complete' : failedMaterialCount > 0 ? 'attention' : 'available'
-    },
-    {
-      id: 'quizzes',
-      label: 'Quizzes',
-      detail: course.quizzes.length > 0
-        ? `In progress · ${course.quizzes.length} quiz${course.quizzes.length === 1 ? '' : 'zes'}`
-        : 'Create the first quiz',
-      state: course.quizzes.length > 0 ? 'available' : completedMaterialCount > 0 ? 'available' : 'blocked'
-    }
-  ];
-
-  const recommendedCourseStep = completedMaterialCount > 0 ? 'quizzes' : 'materials';
-  const activeCourseStep = selectedCourseStep || recommendedCourseStep;
-
-  const scrollToMaterials = () => {
-    setSelectedCourseStep('materials');
-    materialsSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
-  };
-
-  const scrollToQuizzes = () => {
-    setSelectedCourseStep('quizzes');
-    quizzesSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
-  };
-
-  const courseNextAction = activeCourseStep === 'details'
-    ? {
-        eyebrow: 'Step 1 · Complete',
-        title: `${course.name} is ready`,
-        detail: 'Your course workspace has been created. Next, add source content for grounded AI generation.',
-        label: 'Continue to Materials',
-        action: scrollToMaterials
-      }
-    : activeCourseStep === 'materials'
-      ? failedMaterialCount > 0
-        ? {
-            eyebrow: 'Step 2 · Action required',
-            title: 'Retry a failed course material',
-            detail: `${failedMaterialCount} source${failedMaterialCount === 1 ? '' : 's'} could not be processed. Retry below or upload a replacement.`,
-            label: 'Review Failed Material',
-            action: scrollToMaterials
-          }
-        : processingMaterialCount > 0
-          ? {
-              eyebrow: 'Step 2 · Processing',
-              title: 'Course materials are processing',
-              detail: `${processingMaterialCount} source${processingMaterialCount === 1 ? ' is' : 's are'} being prepared for AI generation.`,
-              label: 'View Processing',
-              action: scrollToMaterials
-            }
-          : completedMaterialCount > 0
-            ? {
-                eyebrow: 'Step 2 · Complete',
-                title: `${completedMaterialCount} course source${completedMaterialCount === 1 ? ' is' : 's are'} ready`,
-                detail: 'Your materials can now ground learning objectives and generated questions.',
-                label: 'Continue to Quizzes',
-                action: scrollToQuizzes
-              }
-            : {
-                eyebrow: 'Step 2 · Start here',
-                title: 'Add your first course material',
-                detail: 'Add a PDF, DOCX, URL, or pasted text to ground AI generation.',
-                label: 'Add Course Material',
-                action: scrollToMaterials
-              }
-      : completedMaterialCount === 0
-        ? {
-            eyebrow: 'Step 3 · Blocked',
-            title: 'Prepare course materials first',
-            detail: 'At least one successfully processed source is needed before a quiz can use grounded AI generation.',
-            label: 'Go to Materials',
-            action: scrollToMaterials
-          }
-        : !recommendedQuiz
-          ? {
-              eyebrow: 'Step 3 · Ready',
-              title: 'Create your first Quiz',
-              detail: 'Turn your prepared materials into learning objectives, questions, and an exportable activity.',
-              label: 'Create Quiz',
-              action: handleCreateQuiz
-            }
-          : {
-              eyebrow: `Next in ${recommendedQuiz.quiz.name} · Stage ${recommendedQuiz.stage.step} of 5`,
-              title: recommendedQuiz.stage.label,
-              detail: recommendedQuiz.stage.detail,
-              label: `Open ${recommendedQuiz.quiz.name}`,
-              action: () => handleQuizClick(recommendedQuiz.quiz.id, recommendedQuiz.stage.tab)
-            };
-
-  const handleCourseStepSelect = (stepId: string) => {
-    setSelectedCourseStep(stepId);
-    if (stepId === 'details') {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    } else if (stepId === 'materials') {
-      materialsSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
-    } else {
-      quizzesSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
-    }
-  };
+  const normalizedQuizSearch = quizSearch.trim().toLowerCase();
+  const visibleQuizzes = course.quizzes.filter(quiz => quiz.name.toLowerCase().includes(normalizedQuizSearch));
 
   return (
-    <div className="course-view">
+    <div className="course-view course-view-workspace">
       <div className="course-header">
         <div className="course-header-nav">
           <button className="btn btn-ghost" onClick={() => navigate('/')}>
@@ -620,52 +492,35 @@ const CourseView = () => {
             {isDeleting ? 'Deleting...' : 'Delete Course'}
           </button>
         </div>
-        <h1>{course.name}</h1>
-        <p className="course-description">
-          Prepare shared course materials, then build evidence-grounded quizzes.
-        </p>
+        <div className="course-workspace-summary">
+          <h1 id="course-title">{course.name}</h1>
+          <p className="course-workspace-counts">
+            {course.quizzes.filter(quiz => quiz.questionCount > 0).length} completed quizzes · {completedMaterialCount} ready sources
+          </p>
+        </div>
       </div>
 
       <div className="course-content">
-        <section className="course-setup-workspace" aria-labelledby="course-setup-heading">
-          <header className="course-setup-heading">
-            <span>Guided course setup</span>
-            <div>
-              <h2 id="course-setup-heading">Prepare your course</h2>
-              <p>Set up shared materials, then continue the next unfinished Quiz.</p>
-            </div>
-          </header>
-
-          <WorkflowStepper
-            steps={courseWorkflowSteps}
-            activeStepId={activeCourseStep}
-            ariaLabel="Course setup steps"
-            onStepSelect={handleCourseStepSelect}
+        <section className="course-setup-workspace" aria-labelledby="course-title">
+          <MaterialUpload
+            folderId={courseId}
+            materials={materials.map(m => ({
+              id: m._id,
+              name: m.name,
+              type: m.type,
+              uploadDate: new Date(m.createdAt).toLocaleDateString(),
+              content: m.content || m.url,
+              processingStatus: m.processingStatus,
+              processingError: m.processingError?.message,
+              parserVersion: m.processingMetadata?.parserVersion,
+              canvasSource: m.canvasSource
+            }))}
+            onAddMaterial={handleAddMaterial}
+            onRemoveMaterial={handleDeleteMaterial}
+            onMaterialReprocessed={refreshMaterials}
+            embedded
             compact
-          />
-
-          <section className="course-next-action" aria-labelledby="course-next-action-title">
-            <div>
-              <span>{courseNextAction.eyebrow}</span>
-              <h2 id="course-next-action-title">{courseNextAction.title}</h2>
-              <p>{courseNextAction.detail}</p>
-            </div>
-            <button type="button" className="btn btn-primary" onClick={courseNextAction.action}>
-              {courseNextAction.label}
-              <ArrowRight size={16} />
-            </button>
-          </section>
-
-          <div
-            className={`course-workspace-section ${activeCourseStep === 'materials' ? 'is-active' : ''}`}
-            ref={materialsSectionRef}
-          >
-            <div className="course-workspace-section-heading">
-              <div>
-                <span>Step 2</span>
-                <h3>Course Materials</h3>
-                <p>Add source content once, then reuse it across every quiz in this course.</p>
-              </div>
+            panelStatus={
               <span className={`course-section-status ${failedMaterialCount > 0 ? 'needs-attention' : completedMaterialCount > 0 ? 'is-complete' : ''}`}>
                 {failedMaterialCount > 0
                   ? 'Needs attention'
@@ -675,36 +530,14 @@ const CourseView = () => {
                       ? `${completedMaterialCount} ready`
                       : 'Not started'}
               </span>
-            </div>
-            <MaterialUpload
-              folderId={courseId}
-              materials={materials.map(m => ({
-                id: m._id,
-                name: m.name,
-                type: m.type,
-                uploadDate: new Date(m.createdAt).toLocaleDateString(),
-                content: m.content || m.url,
-                processingStatus: m.processingStatus,
-                processingError: m.processingError?.message,
-                parserVersion: m.processingMetadata?.parserVersion,
-                canvasSource: m.canvasSource
-              }))}
-              onAddMaterial={handleAddMaterial}
-              onRemoveMaterial={handleDeleteMaterial}
-              onMaterialReprocessed={refreshMaterials}
-              embedded
-            />
-          </div>
+            }
+          />
 
-          <div
-            className={`course-workspace-section ${activeCourseStep === 'quizzes' ? 'is-active' : ''}`}
-            ref={quizzesSectionRef}
-          >
+          <section className="course-workspace-section course-workspace-quizzes" aria-labelledby="course-quizzes-title" tabIndex={0}>
             <div className="course-workspace-section-heading quiz-section-header">
               <div>
-                <span>Step 3</span>
-                <h3>Quizzes ({course.quizzes.length})</h3>
-                <p>Continue from the suggested step or open any quiz directly.</p>
+                <h3 id="course-quizzes-title">Quizzes ({course.quizzes.length})</h3>
+                <p>Select a quiz to continue creating it or preview its saved questions.</p>
               </div>
               {course.quizzes.length > 0 && (
                 <button
@@ -740,8 +573,13 @@ const CourseView = () => {
               </div>
             ) : (
               <div className="quiz-grid">
-                {course.quizzes.map((quiz) => {
+                <div className="course-workspace-quiz-search">
+                  <input className="input" type="search" aria-label="Find Quiz" placeholder="Find Quiz" value={quizSearch} onChange={event => setQuizSearch(event.target.value)} />
+                </div>
+                {visibleQuizzes.length === 0 && <p className="course-workspace-empty">No matching quizzes.</p>}
+                {visibleQuizzes.map(quiz => {
                   const stage = getQuizStage(quiz);
+                  const isComplete = quiz.questionCount > 0;
                   return (
                     <button
                       type="button"
@@ -754,17 +592,17 @@ const CourseView = () => {
                           <h4>{quiz.name}</h4>
                           <p>{quiz.questionCount} question{quiz.questionCount === 1 ? '' : 's'}</p>
                         </div>
-                        <span className={`status-badge ${stage.step >= 5 ? 'status-complete' : 'status-empty'}`}>
-                          Step {stage.step} of 5
+                        <span className={`status-badge ${isComplete ? 'status-complete' : 'status-empty'}`}>
+                          {isComplete ? 'Complete' : `Step ${stage.step} of 5`}
                         </span>
                       </div>
-                      <div className="learning-object-progress" aria-label={`${stage.step - 1} of 5 steps complete`}>
+                      <div className="learning-object-progress" aria-hidden="true">
                         {[1, 2, 3, 4, 5].map(step => (
-                          <span key={step} className={step < stage.step ? 'is-complete' : step === stage.step ? 'is-current' : ''} />
+                          <span key={step} className={isComplete || step < stage.step ? 'is-complete' : step === stage.step ? 'is-current' : ''} />
                         ))}
                       </div>
                       <div className="quiz-next-step">
-                        <span>Next</span>
+                        {!isComplete && <span>Next</span>}
                         <strong>{stage.label}</strong>
                         <ArrowRight size={15} />
                       </div>
@@ -773,19 +611,9 @@ const CourseView = () => {
                 })}
               </div>
             )}
-          </div>
+          </section>
 
-          <CourseStudioActivities courseId={course.id} learningObjects={course.quizzes} />
-
-          <details className="course-advanced-settings course-workspace-advanced">
-            <summary>
-              <span><Settings size={18} /> Course prompts and advanced settings</span>
-              <small>Optional</small>
-            </summary>
-            <div className="course-advanced-settings-content">
-              <CoursePromptSettings courseId={course.id} />
-            </div>
-          </details>
+          <CourseStudioActivities key={course.id} courseId={course.id} learningObjects={course.quizzes} />
         </section>
       </div>
 

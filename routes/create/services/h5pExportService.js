@@ -1,3 +1,16 @@
+import { COLLAGE_TYPE } from './collageActivityContracts.js';
+import { IMAGE_SLIDER_TYPE } from './imageSliderActivityContracts.js';
+import { convertCollageToH5P } from './h5pTypeAdapters/collageAdapter.js';
+import { convertImageSliderToH5P } from './h5pTypeAdapters/imageSliderAdapter.js';
+import { materializeMaterialImageQuestions, getMaterializedMaterialImageMedia } from './materialImageQuestionDocumentService.js';
+import { INTERACTIVE_VIDEO_TYPE } from './interactiveVideoActivityContracts.js';
+import { convertInteractiveVideoToH5P } from './h5pTypeAdapters/interactiveVideoAdapter.js';
+import { VIRTUAL_TOUR_TYPE } from './virtualTourActivityContracts.js';
+import { convertVirtualTourToH5P } from './h5pTypeAdapters/virtualTourAdapter.js';
+import { IMAGE_MULTIPLE_HOTSPOT_QUESTION_TYPE } from './imageMultipleHotspotQuestionActivityContracts.js';
+import { convertImageMultipleHotspotQuestionToH5P } from './h5pTypeAdapters/imageMultipleHotspotQuestionAdapter.js';
+import { IMAGE_SEQUENCING_TYPE } from './imageSequencingActivityContracts.js';
+import { convertImageSequencingToH5P } from './h5pTypeAdapters/imageSequencingAdapter.js';
 /**
  * H5P Export Service
  * Handles all H5P content generation and packaging logic.
@@ -13,6 +26,10 @@ const packageConfig = new H5PConfig();
 const libraryAssetGlob = `**/*.{${[packageConfig.contentWhitelist, packageConfig.libraryWhitelist].join(' ').split(/\s+/).join(',')}}`;
 import { createWriteStream } from 'fs';
 import { fileURLToPath } from 'url';
+import { materializeMediaQuestions } from './h5pMediaMaterialization.js';
+import { AUDIO_NARRATION_TYPE } from './audioNarrationContracts.js';
+import { materializeAudioNarrationQuestions, getMaterializedAudioNarrationQuestion } from './audioNarrationMaterialization.js';
+import { getAudioDictationPackageLicense } from './audioDictationPackageCompatibility.js';
 
 import LIBRARY_REGISTRY, { getNeededLibraries } from '../config/h5pLibraryRegistry.js';
 import {
@@ -23,12 +40,60 @@ import {
 import { escapeHtml, generateAvailableOptionsText } from './exportUtils.js';
 import { normalizeMarkTheWordsText } from './questionContentService.js';
 import { convertGuessTheAnswerToH5P } from './h5pTypeAdapters/guessTheAnswerAdapter.js';
+import { convertFindTheWordsToH5P, convertAdvancedBlanksToH5P, convertFlashcardsToH5P } from './h5pTypeAdapters/textActivityAdapters.js';
+import { isTextActivityQuestionType } from './textActivityQuestionStrategy.js';
+import { TEXT_LESSON_TYPES } from './textLessonContracts.js';
+import { convertTextLessonToH5P } from './h5pTypeAdapters/textLessonAdapters.js';
+import { SPEECH_ACTIVITY_TYPES } from './speechActivityContracts.js';
+import { convertSpeechActivityToH5P } from './h5pTypeAdapters/speechActivityAdapters.js';
+import { DATA_ACTIVITY_TYPES } from './dataActivityContracts.js';
+import { convertDataActivityToH5P } from './h5pTypeAdapters/dataActivityAdapters.js';
+import { PRACTICE_PRESENTATION_TYPES } from './practicePresentationContracts.js';
+import { convertPracticePresentationToH5P } from './h5pTypeAdapters/practicePresentationAdapters.js';
+import { MEMORY_GAME_TYPE } from './memoryGameContracts.js';
+import { isOwnedMediaActivityType } from './ownedMediaActivityContracts.js';
+import { AGAMOTTO_TYPE } from './agamottoActivityContracts.js';
+import { convertAgamottoToH5P } from './h5pTypeAdapters/agamottoAdapter.js';
+import { IMAGE_HOTSPOTS_TYPE } from './imageHotspotsActivityContracts.js';
+import { convertImageHotspotsToH5P } from './h5pTypeAdapters/imageHotspotsAdapter.js';
+import { IMAGE_JUXTAPOSITION_TYPE } from './imageJuxtapositionActivityContracts.js';
+import { convertImageJuxtapositionToH5P } from './h5pTypeAdapters/imageJuxtapositionAdapter.js';
+import { IMAGE_PAIR_TYPE } from './imagePairActivityContracts.js';
+import { convertImagePairToH5P } from './h5pTypeAdapters/imagePairAdapter.js';
+import { IMAGE_HOTSPOT_QUESTION_TYPE } from './imageHotspotQuestionActivityContracts.js';
+import { convertImageHotspotQuestionToH5P } from './h5pTypeAdapters/imageHotspotQuestionAdapter.js';
+import { MULTIMEDIA_CHOICE_TYPE } from './multimediaChoiceActivityContracts.js';
+import { convertMultimediaChoiceToH5P } from './h5pTypeAdapters/multimediaChoiceAdapter.js';
+import { AUDIO_DICTATION_TYPE } from './audioDictationActivityContracts.js';
+import { convertAudioDictationToH5P } from './h5pTypeAdapters/audioDictationAdapter.js';
+import { convertMemoryGameToH5P } from './h5pTypeAdapters/memoryGameAdapter.js';
+import { AUDIO_RECORDER_TYPE } from './audioRecorderContracts.js';
+import { convertAudioRecorderToH5P } from './h5pTypeAdapters/audioRecorderAdapter.js';
+import { TEXT_DRAG_DROP_TYPE } from './textDragDropContracts.js';
+import { convertTextDragDropToH5P } from './h5pTypeAdapters/textDragDropAdapter.js';
 import { resolveNativeH5PContainerMode } from './h5pNativeDocumentConfig.js';
 import { assertH5PLibraryIntegrity } from './h5pLibraryIntegrity.js';
 import { getQuestionTypeAvailability } from '../utils/questionTypeAvailability.js';
+import { IFRAME_TEXT_TYPE } from './iframeTextContracts.js';
+import { convertIFrameTextToH5P, verifyTypedIFrameAssets } from './iframeTextDocumentService.js';
+import { AR_SCAVENGER_TYPE } from './arScavengerActivityContracts.js';
+import { getMaterializedMediaQuestion, getMaterializedArScavengerSource } from './h5pMediaMaterialization.js';
+import { buildArScavengerReferenceDocument, materializeArScavengerDocument, verifyArScavengerNativeDocument } from './arScavengerDocumentService.js';
 
 const SERVICE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_H5P_LIBRARY_PATH = path.resolve(SERVICE_DIR, '../h5p-libs');
+
+function assertTextActivityContainer(questions, containerMode) {
+  const incompatible = questions.find(question => (question.type === AUDIO_NARRATION_TYPE || isTextActivityQuestionType(question.type) || isOwnedMediaActivityType(question.type))
+    && !getH5PTypeAdapter(question.type)?.containers.includes(containerMode));
+  if (incompatible) {
+    throw Object.assign(new Error(incompatible.type === AUDIO_NARRATION_TYPE
+      ? `Audio requires a compatible H5P layout. The installed ${containerMode} container does not allow this library.`
+      : `${getH5PTypeAdapter(incompatible.type).label} requires Standalone H5P. The installed ${containerMode} container does not allow this library.`), {
+      code: 'INCOMPATIBLE_H5P_CONTAINER', status: 400
+    });
+  }
+}
 
 function getMultipleChoiceSelectionMode(question) {
   if (question.content?.selectionMode === 'multiple') {
@@ -86,6 +151,20 @@ function getDeterministicOrderingItems(question, items) {
  * @returns {Promise<{library: string, metadata: Object, parameters: Object, packaging: Object}>}
  */
 export async function buildNativeH5PDocument(quiz, options = {}) {
+    const ownedMaterialization = await materializeMediaQuestions(quiz, { owner: options.mediaOwner || quiz.createdBy,
+      quizId: options.mediaQuizId || quiz._id });
+    const audioMaterialization = await materializeAudioNarrationQuestions(ownedMaterialization.quiz, {
+      owner: options.mediaOwner || quiz.createdBy, quizId: options.mediaQuizId || quiz._id });
+    const imageMaterialization = await materializeMaterialImageQuestions(audioMaterialization.quiz, {
+      owner: options.mediaOwner || quiz.createdBy, quizId: options.mediaQuizId || quiz._id });
+    const materialization = { quiz: imageMaterialization.quiz,
+      assets: [...ownedMaterialization.assets, ...audioMaterialization.assets, ...imageMaterialization.assets] };
+    if ((audioMaterialization.assets.length || imageMaterialization.assets.length) && materialization.assets.reduce((total, asset) => total + asset.bytes.length, 0) > 45 * 1024 * 1024) {
+      throw Object.assign(new Error('The combined media files exceed this package\'s size limit.'), { code: 'AUDIO_NARRATION_PACKAGE_LIMIT', status: 422 });
+    }
+    quiz = materialization.quiz;
+    const textAssets = quiz.questions.filter(question => question.type === IFRAME_TEXT_TYPE)
+      .flatMap(question => convertIFrameTextToH5P(question).textAssets);
     for (const question of quiz.questions) {
       const availability = getQuestionTypeAvailability(question.type);
       if (!availability.available) {
@@ -96,6 +175,7 @@ export async function buildNativeH5PDocument(quiz, options = {}) {
     }
     // Classify questions
     const containerMode = resolveNativeH5PContainerMode(quiz, options.containerMode);
+    assertTextActivityContainer(quiz.questions, containerMode);
     const flashcardQuestions = quiz.questions.filter(q => q.type === 'flashcard');
     const nonFlashcardQuestions = quiz.questions.filter(q => q.type !== 'flashcard');
     const hasMixedContent = flashcardQuestions.length > 0 && nonFlashcardQuestions.length > 0;
@@ -113,10 +193,34 @@ export async function buildNativeH5PDocument(quiz, options = {}) {
         throw error;
       }
     }
+    const arQuestion = quiz.questions.find(question => question.type === AR_SCAVENGER_TYPE);
+    const arSource = arQuestion && getMaterializedArScavengerSource(arQuestion);
+    const arDocument = arSource ? await materializeArScavengerDocument(buildArScavengerReferenceDocument({
+      parameters: arSource.parameters, metadata: arSource.metadata, typedAssets: arSource.typedAssets
+    }), { readAsset: async filename => arSource.files.get(filename) }) : null;
 
     // Determine needed libraries
     const questionTypes = new Set(quiz.questions.map(q => q.type));
     const neededLibNames = getNeededLibraries(questionTypes, { hasMixedContent, isFlashcardOnly });
+    if (imageMaterialization.assets.length) neededLibNames.add('H5P.Image');
+    if (containerMode === 'standalone' && [INTERACTIVE_VIDEO_TYPE, AR_SCAVENGER_TYPE].some(type => questionTypes.has(type))) {
+      // Preserve the established Interactive Video behavior exactly.
+      neededLibNames.delete('H5P.Column');
+    }
+    if (containerMode === 'standalone' && [COLLAGE_TYPE, IMAGE_SLIDER_TYPE].some(type => questionTypes.has(type))) {
+      // Only the two description resources omit unused legacy helper seeds.
+      // Their exact root/fixed child libraries remain. Genuine runtime/editor
+      // dependencies (including FontAwesome when required) re-enter below via
+      // the unchanged descriptor BFS. No accepted type's seed set changes.
+      for (const legacySeed of ['H5P.Column', 'FontAwesome', 'H5P.FontIcons', 'H5P.Transition', 'H5P.JoubelUI']) {
+        neededLibNames.delete(legacySeed);
+      }
+    }
+    // The separate owned-audio type uses healthy 1.3. Keep the legacy
+    // dictation adapter and its historical 1.4 registry entry unchanged.
+    const exportLibraryRegistry = questionTypes.has(AUDIO_DICTATION_TYPE)
+      ? { ...LIBRARY_REGISTRY, 'H5P.Dictation': { majorVersion: 1, minorVersion: 3, dirName: 'H5P.Dictation-1.3' } }
+      : LIBRARY_REGISTRY;
 
     // Add container-specific libs to the seed set
     if (containerMode === 'question-set') {
@@ -135,9 +239,48 @@ export async function buildNativeH5PDocument(quiz, options = {}) {
 
     // Seed with first-level libs
     for (const libName of neededLibNames) {
-      const lib = LIBRARY_REGISTRY[libName];
+      const lib = exportLibraryRegistry[libName];
       if (lib) {
         queue.push({ machineName: libName, majorVersion: lib.majorVersion, minorVersion: lib.minorVersion, dirName: lib.dirName });
+      }
+    }
+
+    // Embedded child libraries are selected in trusted native params, rather
+    // than declared by the parent's static runtime descriptor. Seed their exact
+    // installed minor versions before resolving the full closure.
+    for (const question of quiz.questions) {
+      if (question.type === AR_SCAVENGER_TYPE) {
+        const visit = value => {
+          if (Array.isArray(value)) { value.forEach(visit); return; }
+          if (!value || typeof value !== 'object') return;
+          if (typeof value.library === 'string' && /^H5P\.[\w]+ \d+\.\d+$/.test(value.library)) {
+            const [machineName, version] = value.library.split(' ');
+            const [majorVersion, minorVersion] = version.split('.').map(Number);
+            queue.push({ machineName, majorVersion, minorVersion });
+          }
+          for (const [key, child] of Object.entries(value)) if (key !== 'metadata' && key !== 'copyright') visit(child);
+        };
+        visit(getMaterializedMediaQuestion(question).params);
+      }
+      if (question.type === INTERACTIVE_VIDEO_TYPE) {
+        const visit = value => {
+          if (Array.isArray(value)) { value.forEach(visit); return; }
+          if (!value || typeof value !== 'object') return;
+          if (typeof value.library === 'string' && /^H5P\.[\w]+ \d+\.\d+$/.test(value.library)) {
+            const [machineName, version] = value.library.split(' ');
+            const [majorVersion, minorVersion] = version.split('.').map(Number);
+            queue.push({ machineName, majorVersion, minorVersion });
+          }
+          for (const [key, child] of Object.entries(value)) if (key !== 'metadata' && key !== 'copyright') visit(child);
+        };
+        visit(convertInteractiveVideoToH5P(question).params);
+      }
+      if (question.type !== VIRTUAL_TOUR_TYPE) continue;
+      const tour = convertVirtualTourToH5P(question).params;
+      for (const scene of tour.threeImage.scenes) for (const interaction of scene.interactions || []) {
+        const [machineName, version] = interaction.action.library.split(' ');
+        const [majorVersion, minorVersion] = version.split('.').map(Number);
+        queue.push({ machineName, majorVersion, minorVersion });
       }
     }
 
@@ -177,7 +320,7 @@ export async function buildNativeH5PDocument(quiz, options = {}) {
     // but NOT listed in preloadedDependencies — this matches official H5P behavior.
     const preloadedDependencies = [];
     for (const libName of neededLibNames) {
-      const lib = LIBRARY_REGISTRY[libName];
+      const lib = exportLibraryRegistry[libName];
       if (lib) {
         preloadedDependencies.push({
           machineName: libName,
@@ -222,6 +365,9 @@ export async function buildNativeH5PDocument(quiz, options = {}) {
       && nonFlashcardQuestions.length === 1
       && singleType
       && standaloneTypes.has(singleType)
+      // These types also support Column. Honor that selected format instead
+      // of collapsing a one-item Column into its standalone child.
+      && (!(isOwnedMediaActivityType(singleType) || [...DATA_ACTIVITY_TYPES, 'course-presentation', AUDIO_RECORDER_TYPE, TEXT_DRAG_DROP_TYPE, IFRAME_TEXT_TYPE].includes(singleType)) || containerMode === 'standalone')
       && flashcardQuestions.length === 0;
 
     let h5pJson;
@@ -312,12 +458,25 @@ export async function buildNativeH5PDocument(quiz, options = {}) {
           });
         }
 
-        h5pJson = {
+        h5pJson = [AUDIO_DICTATION_TYPE, IMAGE_SEQUENCING_TYPE, IMAGE_MULTIPLE_HOTSPOT_QUESTION_TYPE, VIRTUAL_TOUR_TYPE, INTERACTIVE_VIDEO_TYPE, COLLAGE_TYPE, IMAGE_SLIDER_TYPE, AR_SCAVENGER_TYPE].includes(singleQuestion.type) ? {
+          // Keep teacher metadata, including optional-field absence and locale.
+          // Only package structure comes from the resolved runtime closure.
+          language: 'en',
+          embedTypes: ['iframe'],
+          ...h5pContent.metadata,
+          mainLibrary: mainLibName,
+          preloadedDependencies: filteredDeps.map(dependency => ({
+            machineName: dependency.machineName,
+            majorVersion: Number(dependency.majorVersion),
+            minorVersion: Number(dependency.minorVersion)
+          }))
+        } : {
+          ...(isOwnedMediaActivityType(singleQuestion.type) ? h5pContent.metadata : {}),
           title: quiz.name || "Quiz Export",
           language: "en",
           mainLibrary: mainLibName,
           embedTypes: ["div"],
-          license: "U",
+          license: isOwnedMediaActivityType(singleQuestion.type) ? h5pContent.metadata?.license || 'U' : 'U',
           defaultLanguage: "en",
           preloadedDependencies: filteredDeps
         };
@@ -368,7 +527,7 @@ export async function buildNativeH5PDocument(quiz, options = {}) {
       throw new Error(`Missing main H5P library dependency for ${h5pJson.mainLibrary}.`);
     }
 
-    return {
+    const document = {
       library: `${mainDependency.machineName} ${mainDependency.majorVersion}.${mainDependency.minorVersion}`,
       metadata: h5pJson,
       parameters: contentJson,
@@ -376,9 +535,19 @@ export async function buildNativeH5PDocument(quiz, options = {}) {
         allLibs,
         containerMode,
         libraryPath,
-        questionTypes
+        questionTypes,
+        mediaAssets: materialization.assets,
+        ...(textAssets.length && { textAssets, textQuizId: String(options.mediaQuizId || quiz._id) }),
+        ...(arDocument && { arScavenger: arDocument.packaging.arScavenger, arAssets: arDocument.packaging.arAssets,
+          arSourceMetadata: arSource.metadata, arPreviewBinding: { questionId: String(arQuestion._id), versionId: arSource.id, versionDigest: arSource.digest } }),
+        ...(materialization.assets.length && { mediaQuizId: String(options.mediaQuizId || quiz._id) })
       }
     };
+    if (arDocument) {
+      const { certifyArScavengerPreviewDocument } = await import('./arScavengerPreviewPolicy.js');
+      await certifyArScavengerPreviewDocument(document, { sourceDocument: arDocument, files: arSource.files });
+    }
+    return document;
 }
 
 /**
@@ -409,6 +578,17 @@ export async function createH5PPackage(quiz, outputPath, options = {}) {
     }
   }
   await assertH5PLibraryIntegrity(allLibs, libraryPath);
+  const textAssets = document.packaging.textAssets?.length ? verifyTypedIFrameAssets(document).assets : [];
+  if (Object.hasOwn(document.packaging, 'arScavenger') || Object.hasOwn(document.packaging, 'arAssets')) {
+    await verifyArScavengerNativeDocument({ library: document.library, parameters: document.parameters,
+      metadata: document.packaging.arSourceMetadata, packaging: { arScavenger: document.packaging.arScavenger, arAssets: document.packaging.arAssets } });
+    const { prepareArScavengerPreviewDocument } = await import('./arScavengerPreviewPolicy.js');
+    if (!prepareArScavengerPreviewDocument(document).camera || h5pJson.preloadedDependencies.some(dependency =>
+      !allLibs.has(`${dependency.machineName}-${dependency.majorVersion}.${dependency.minorVersion}`))) {
+      throw Object.assign(new Error('Keep the complete verified AR package and its selected native libraries.'), { code: 'AR_NATIVE_DOCUMENT', status: 422 });
+    }
+  }
+  const dictationLicense = await getAudioDictationPackageLicense(allLibs, libraryPath);
 
   return new Promise((resolve, reject) => {
     const output = createWriteStream(outputPath);
@@ -428,6 +608,12 @@ export async function createH5PPackage(quiz, outputPath, options = {}) {
     archive.pipe(output);
     archive.append(JSON.stringify(h5pJson), { name: 'h5p.json' });
     archive.append(JSON.stringify(contentJson), { name: 'content/content.json' });
+    if (dictationLicense) archive.append(dictationLicense.bytes, { name: dictationLicense.name });
+    for (const asset of document.packaging.mediaAssets || []) {
+      archive.append(asset.bytes, { name: `content/${asset.path}` });
+    }
+    for (const asset of textAssets) archive.append(asset.bytes, { name: `content/${asset.path}` });
+    for (const asset of document.packaging.arAssets || []) archive.append(asset.bytes, { name: `content/${asset.path}` });
 
     const appendLibraries = async () => {
       try {
@@ -466,6 +652,7 @@ export async function createH5PPackage(quiz, outputPath, options = {}) {
  * Generate H5P Column content (hybrid: Dialogcards + individual questions).
  */
 export function generateH5PColumn(quiz, flashcardQuestions, nonFlashcardQuestions) {
+  assertTextActivityContainer([...flashcardQuestions, ...nonFlashcardQuestions], 'column');
   const columnContent = [];
 
   // Add flashcards as Dialog Cards
@@ -560,6 +747,7 @@ export function generateH5PColumn(quiz, flashcardQuestions, nonFlashcardQuestion
  * Generate H5P QuestionSet content for supported question types.
  */
 export function generateH5PQuestionSet(questions) {
+  assertTextActivityContainer(questions, 'question-set');
   const questionSetQuestions = questions.map(question => {
     let h5pQuestion;
 
@@ -567,7 +755,7 @@ export function generateH5PQuestionSet(questions) {
       const selectionMode = getMultipleChoiceSelectionMode(question);
       h5pQuestion = {
         "params": {
-          "media": { "disableImageZooming": false },
+          "media": getMaterializedMaterialImageMedia(question),
           "answers": mapMultipleChoiceAnswers(question.content?.options || []),
           "overallFeedback": [{ "from": 0, "to": 100 }],
           "behaviour": {
@@ -744,7 +932,7 @@ export function generateH5PQuestionSet(questions) {
         },
         "subContentId": crypto.randomBytes(16).toString('hex')
       };
-    } else if (question.type === 'mark-the-words' || question.type === 'essay') {
+    } else if (question.type === 'mark-the-words' || question.type === 'essay' || question.type === TEXT_DRAG_DROP_TYPE || question.type === MULTIMEDIA_CHOICE_TYPE) {
       h5pQuestion = convertQuestionToH5P(question);
     } else if (question.type === 'ordering') {
       const items = question.content?.items || ['Item 1', 'Item 2', 'Item 3'];
@@ -937,6 +1125,7 @@ function convertQuestionToH5PLegacy(question, quiz) {
     return {
       "library": "H5P.MultiChoice 1.16",
       "params": {
+        ...(question.content?.materialImage && { "media": getMaterializedMaterialImageMedia(question) }),
         "question": `<p>${escapeHtml(question.questionText)}</p>`,
         "answers": mapMultipleChoiceAnswers(question.content?.options || []).map(answer => ({
           ...answer,
@@ -1868,7 +2057,7 @@ function convertQuestionToH5PLegacy(question, quiz) {
       }
       (page.fields || []).forEach(field => {
         elementList.push({
-          "params": { "taskDescription": escapeHtml(field.label || ''), "placeholderText": "Write here...", "requiredField": false, "inputFieldSize": 3 },
+          "params": { "taskDescription": escapeHtml(field.label || ''), "placeholderText": "Write here...", "requiredField": false, "inputFieldSize": '3' },
           "library": "H5P.TextInputField 1.2",
           "subContentId": id(),
           "metadata": { "contentType": "Text Input Field", "license": "U", "title": escapeHtml(field.label || 'Field') }
@@ -1994,7 +2183,36 @@ function convertQuestionToH5PLegacy(question, quiz) {
  * intentionally random subContentIds.
  */
 const nativeTypeConverters = Object.freeze({
-  'guess-the-answer': convertGuessTheAnswerToH5P
+  [AR_SCAVENGER_TYPE]: getMaterializedMediaQuestion,
+  [IFRAME_TEXT_TYPE]: question => {
+    const { textAssets, type, ...runnable } = convertIFrameTextToH5P(question);
+    return runnable;
+  },
+  [AUDIO_NARRATION_TYPE]: getMaterializedAudioNarrationQuestion,
+  [INTERACTIVE_VIDEO_TYPE]: convertInteractiveVideoToH5P,
+  [COLLAGE_TYPE]: convertCollageToH5P,
+  [IMAGE_SLIDER_TYPE]: convertImageSliderToH5P,
+  [MEMORY_GAME_TYPE]: convertMemoryGameToH5P,
+  [IMAGE_JUXTAPOSITION_TYPE]: convertImageJuxtapositionToH5P,
+  [IMAGE_PAIR_TYPE]: convertImagePairToH5P,
+  [IMAGE_HOTSPOT_QUESTION_TYPE]: convertImageHotspotQuestionToH5P,
+  [MULTIMEDIA_CHOICE_TYPE]: convertMultimediaChoiceToH5P,
+  [AUDIO_DICTATION_TYPE]: convertAudioDictationToH5P,
+  [IMAGE_SEQUENCING_TYPE]: convertImageSequencingToH5P,
+  [IMAGE_MULTIPLE_HOTSPOT_QUESTION_TYPE]: convertImageMultipleHotspotQuestionToH5P,
+  [VIRTUAL_TOUR_TYPE]: convertVirtualTourToH5P,
+  [AGAMOTTO_TYPE]: convertAgamottoToH5P,
+  [IMAGE_HOTSPOTS_TYPE]: convertImageHotspotsToH5P,
+  [TEXT_DRAG_DROP_TYPE]: convertTextDragDropToH5P,
+  [AUDIO_RECORDER_TYPE]: convertAudioRecorderToH5P,
+  'guess-the-answer': convertGuessTheAnswerToH5P,
+  'find-the-words': convertFindTheWordsToH5P,
+  'advanced-blanks': convertAdvancedBlanksToH5P,
+  flashcards: convertFlashcardsToH5P,
+  ...Object.fromEntries(TEXT_LESSON_TYPES.map(type => [type, convertTextLessonToH5P])),
+  ...Object.fromEntries(SPEECH_ACTIVITY_TYPES.map(type => [type, convertSpeechActivityToH5P])),
+  ...Object.fromEntries(DATA_ACTIVITY_TYPES.map(type => [type, convertDataActivityToH5P])),
+  ...Object.fromEntries(PRACTICE_PRESENTATION_TYPES.map(type => [type, convertPracticePresentationToH5P]))
 });
 
 export const H5P_QUESTION_ADAPTERS = Object.freeze(Object.fromEntries(
@@ -2022,11 +2240,11 @@ export function convertQuestionToH5P(question, quiz) {
 }
 
 // Question Set is a quiz container with a narrow child library list.
-export const QUESTION_SET_UNSUPPORTED_TYPES = new Set(['branching-scenario', 'documentation-tool']);
+export const QUESTION_SET_UNSUPPORTED_TYPES = new Set(['audio', IFRAME_TEXT_TYPE, AR_SCAVENGER_TYPE, 'branching-scenario', 'documentation-tool', 'find-the-words', 'advanced-blanks', 'flashcards', ...TEXT_LESSON_TYPES, ...SPEECH_ACTIVITY_TYPES, ...DATA_ACTIVITY_TYPES, ...PRACTICE_PRESENTATION_TYPES, AUDIO_RECORDER_TYPE]);
 
 // Interactive Book pages are Column children. Documentation Tool is valid there,
 // but Branching Scenario should remain standalone.
-export const INTERACTIVE_BOOK_UNSUPPORTED_TYPES = new Set(['branching-scenario']);
+export const INTERACTIVE_BOOK_UNSUPPORTED_TYPES = new Set([AR_SCAVENGER_TYPE, 'branching-scenario', 'find-the-words', 'advanced-blanks', 'flashcards', ...TEXT_LESSON_TYPES, ...SPEECH_ACTIVITY_TYPES, 'arithmetic-quiz']);
 
 // Backwards-compatible alias for callers that need standalone-only content.
 export const STANDALONE_TYPES = INTERACTIVE_BOOK_UNSUPPORTED_TYPES;
@@ -2041,6 +2259,7 @@ export const STANDALONE_TYPES = INTERACTIVE_BOOK_UNSUPPORTED_TYPES;
 export function buildIBChapter(chapter, questions, quiz) {
   const idSet = new Set((chapter.questionIds || []).map(id => String(id)));
   const chapterQuestions = questions.filter(q => idSet.has(String(q._id)));
+  assertTextActivityContainer(chapterQuestions, 'interactive-book');
   const embeddable = chapterQuestions.filter(q => !INTERACTIVE_BOOK_UNSUPPORTED_TYPES.has(q.type));
 
   let columnContent;

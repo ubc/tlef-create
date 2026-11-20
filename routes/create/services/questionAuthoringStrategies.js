@@ -1,7 +1,26 @@
+import { IMAGE_SLIDER_TYPE, createImageSliderStrategy } from './imageSliderActivityContracts.js';
+import { COLLAGE_TYPE, createCollageStrategy } from './collageActivityContracts.js';
+import { INTERACTIVE_VIDEO_TYPE, createInteractiveVideoStrategy } from './interactiveVideoActivityContracts.js';
+import { VIRTUAL_TOUR_TYPE, createVirtualTourStrategy } from './virtualTourActivityContracts.js';
+import { IMAGE_MULTIPLE_HOTSPOT_QUESTION_TYPE, createImageMultipleHotspotQuestionStrategy } from './imageMultipleHotspotQuestionActivityContracts.js';
+import { IMAGE_SEQUENCING_TYPE, createImageSequencingQuestionStrategy } from './imageSequencingActivityContracts.js';
 import { listH5PTypeAdapters } from '../config/h5pTypeAdapterRegistry.js';
 import { normalizeGeneratedQuestionText } from '../utils/questionTextLimits.js';
 import { legacyQuestionAIStrategy } from './legacyQuestionAIStrategy.js';
 import { reviewQuestionWithDefaultPolicy } from './questionSemanticReview.js';
+import { MEMORY_GAME_TYPE, createMemoryGameQuestionStrategy } from './memoryGameContracts.js';
+import { AGAMOTTO_TYPE, createAgamottoQuestionStrategy } from './agamottoActivityContracts.js';
+import { IMAGE_HOTSPOTS_TYPE, createImageHotspotsQuestionStrategy } from './imageHotspotsActivityContracts.js';
+import { IMAGE_JUXTAPOSITION_TYPE, createImageJuxtapositionQuestionStrategy } from './imageJuxtapositionActivityContracts.js';
+import { IMAGE_PAIR_TYPE, createImagePairQuestionStrategy } from './imagePairActivityContracts.js';
+import { IMAGE_HOTSPOT_QUESTION_TYPE, createImageHotspotQuestionStrategy } from './imageHotspotQuestionActivityContracts.js';
+import { MULTIMEDIA_CHOICE_TYPE, createMultimediaChoiceQuestionStrategy } from './multimediaChoiceActivityContracts.js';
+import { AUDIO_DICTATION_TYPE, createAudioDictationQuestionStrategy } from './audioDictationActivityContracts.js';
+import { TEXT_ACTIVITY_QUESTION_TYPES, createTextActivityQuestionStrategy } from './textActivityQuestionStrategy.js';
+import { TIMELINE_EVIDENCE_ERROR } from './dataActivityContracts.js';
+import { audioNarrationQuestionStrategy } from './audioNarrationQuestionStrategy.js';
+import { AR_SCAVENGER_TYPE } from './arScavengerActivityContracts.js';
+import { createArScavengerQuestionStrategy } from './arScavengerQuestionStrategy.js';
 import { QUESTION_REVIEW_POLICY_VERSION, QUESTION_REVIEW_VERDICT_FIELDS, questionReviewIdentity,
   QUESTION_GOAL_COVERAGE_POLICY_VERSION, normalizeRequiredLearningGoals, assessLearningGoalCoverage,
   learningGoalCoverageSummary } from './questionReviewContract.js';
@@ -56,6 +75,7 @@ export class QuestionAIStrategyRegistry {
     if (Object.values(hooks).some(hook => !hook)) throw new TypeError('Question AI strategies require prompt, validation, complex-prompt and review behavior.');
     return Object.freeze({
       id: strategy.id,
+      ...(typeof strategy.generate === 'function' ? { generate: context => strategy.generate(context) } : {}),
       prompt(context) {
         const prompt = hooks.prompt(context);
         if (observeUnexpectedPromise(prompt) || typeof prompt !== 'string' || !prompt.trim()) throw new TypeError('A Question AI format prompt must synchronously return a nonempty string.');
@@ -69,7 +89,10 @@ export class QuestionAIStrategyRegistry {
             throw new TypeError('Question AI validation must synchronously return a draft with questionText.');
           }
           return normalizeGeneratedQuestionText(draft);
-        } catch (error) { throw error?.code === 'QUESTION_INVALID_RESPONSE' ? error : invalid(error); }
+        } catch (error) {
+          if (['QUESTION_INVALID_RESPONSE', TIMELINE_EVIDENCE_ERROR].includes(error?.code)) throw error;
+          throw invalid(error);
+        }
       },
       async buildPrompt(context) {
         const prompt = await hooks.buildPrompt(context);
@@ -110,7 +133,7 @@ export class QuestionAIStrategyRegistry {
   register(type, strategy, { replace = false } = {}) {
     if (!this.#adapters.has(type)) throw new TypeError('Add this question type to the canonical H5P adapter registry before registering AI behavior.');
     if (typeof strategy?.id !== 'string' || !strategy.id.trim()) throw new TypeError('Question AI strategies need an ID.');
-    for (const name of ['prompt', 'validateNormalize', 'buildPrompt', 'review']) {
+    for (const name of ['prompt', 'validateNormalize', 'buildPrompt', 'review', 'generate']) {
       if (strategy[name] != null && typeof strategy[name] !== 'function') throw new TypeError(`Question AI strategy ${name} must be a function.`);
       if (['prompt', 'validateNormalize'].includes(name) && strategy[name]?.constructor?.name === 'AsyncFunction') {
         throw new TypeError(`Question AI strategy ${name} must be synchronous; buildPrompt and review may be asynchronous.`);
@@ -128,3 +151,22 @@ export class QuestionAIStrategyRegistry {
 }
 
 export const questionAuthoringStrategies = new QuestionAIStrategyRegistry();
+questionAuthoringStrategies.register('audio', audioNarrationQuestionStrategy);
+questionAuthoringStrategies.register(AR_SCAVENGER_TYPE, createArScavengerQuestionStrategy());
+questionAuthoringStrategies.register(COLLAGE_TYPE, createCollageStrategy());
+questionAuthoringStrategies.register(IMAGE_SLIDER_TYPE, createImageSliderStrategy());
+questionAuthoringStrategies.register(MEMORY_GAME_TYPE, createMemoryGameQuestionStrategy());
+questionAuthoringStrategies.register(AGAMOTTO_TYPE, createAgamottoQuestionStrategy());
+questionAuthoringStrategies.register(IMAGE_HOTSPOTS_TYPE, createImageHotspotsQuestionStrategy());
+questionAuthoringStrategies.register(IMAGE_JUXTAPOSITION_TYPE, createImageJuxtapositionQuestionStrategy());
+questionAuthoringStrategies.register(IMAGE_PAIR_TYPE, createImagePairQuestionStrategy());
+questionAuthoringStrategies.register(IMAGE_HOTSPOT_QUESTION_TYPE, createImageHotspotQuestionStrategy());
+questionAuthoringStrategies.register(MULTIMEDIA_CHOICE_TYPE, createMultimediaChoiceQuestionStrategy());
+questionAuthoringStrategies.register(AUDIO_DICTATION_TYPE, createAudioDictationQuestionStrategy());
+questionAuthoringStrategies.register(IMAGE_SEQUENCING_TYPE, createImageSequencingQuestionStrategy());
+questionAuthoringStrategies.register(IMAGE_MULTIPLE_HOTSPOT_QUESTION_TYPE, createImageMultipleHotspotQuestionStrategy());
+questionAuthoringStrategies.register(VIRTUAL_TOUR_TYPE, createVirtualTourStrategy());
+questionAuthoringStrategies.register(INTERACTIVE_VIDEO_TYPE, createInteractiveVideoStrategy());
+for (const type of TEXT_ACTIVITY_QUESTION_TYPES) {
+  questionAuthoringStrategies.register(type, createTextActivityQuestionStrategy(type));
+}

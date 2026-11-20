@@ -2687,6 +2687,14 @@
     color: var(--color-muted-foreground);
 }
 
+.plan-editor-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.5rem 1rem;
+}
+
 .plan-editor-header h3 {
     margin: 0 0 0.5rem 0;
     font-size: 1.25rem;
@@ -2981,10 +2989,66 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
+    gap: 1rem;
     margin-top: 2rem;
     padding: 1rem;
     background: var(--color-muted);
     border-radius: var(--radius-md);
+}
+
+.generation-review-option label {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-weight: 600;
+}
+
+.generation-review-option input {
+    appearance: none;
+    display: inline-grid;
+    align-items: center;
+    flex-shrink: 0;
+    width: 2rem;
+    height: 1.125rem;
+    padding: 0.125rem;
+    margin: 0;
+    border: 1px solid var(--color-muted-foreground);
+    border-radius: 1rem;
+    background: var(--color-background);
+    cursor: pointer;
+}
+
+.generation-review-option input::before {
+    content: '';
+    width: 0.75rem;
+    height: 0.75rem;
+    border-radius: 50%;
+    background: var(--color-muted-foreground);
+}
+
+.generation-review-option input:checked {
+    justify-items: end;
+    background: var(--color-primary);
+    border-color: var(--color-primary);
+}
+
+.generation-review-option input:checked::before {
+    background: var(--color-primary-foreground);
+}
+
+.generation-review-option input:focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+}
+
+.generation-review-option input:disabled {
+    opacity: 0.6;
+    cursor: default;
+}
+
+.generation-review-option small {
+    display: block;
+    color: var(--color-muted-foreground);
 }
 
 .actions-left,

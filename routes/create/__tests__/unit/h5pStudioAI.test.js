@@ -6,7 +6,76 @@ import { StudioAuthoringStrategyRegistry, semanticsAuthoringStrategy } from '../
 
 const catalog = getStudioCatalog();
 const chart = { graphMode: 'barChart', listOfTypes: [{ text: 'Oak', value: 12 }] };
-const complete = () => jest.fn().mockResolvedValue({ model: 'test-model', content: JSON.stringify({ title: 'Tree survey', params: chart }) });
+const compactChart = { chartType: 'bar', description: 'Read the source-reported tree counts.', data: [{ label: 'Oak', value: 12 }] };
+const complete = (params = chart) => jest.fn().mockResolvedValue({ model: 'test-model', content: JSON.stringify({ title: 'Tree survey', params }) });
+
+const textDrafts = [
+  ['H5P.FindTheWords 1.4', { taskDescription: 'Find the plant vocabulary.', wordList: 'SUNLIGHT,GLUCOSE,PLANTS' }, 'text-word-search'],
+  ['H5P.AdvancedBlanks 1.4', { content: { task: 'Complete the text.', blanksText: 'Plants use ___ to produce ___.',
+    blanksList: [[{ text: 'sunlight', isCorrect: true }], [{ text: 'glucose', isCorrect: true }]] } }, 'text-advanced-blanks'],
+  ['H5P.Flashcards 1.7', { description: 'Type the correct plant term.', cards: [{ text: 'Which energy source powers photosynthesis?', answer: 'Sunlight' }] }, 'text-answer-flashcards']
+];
+
+describe('validated native text question strategies', () => {
+  test.each(textDrafts)('%s generates a native text activity without template media', async (library, params, strategyId) => {
+    const completion = jest.fn().mockResolvedValue({ model: 'text-fixture', content: JSON.stringify({ title: 'Plant vocabulary', params }) });
+    const result = await generateStudioActivity({ library, instructions: 'Create pure text practice about photosynthesis.', complete: completion, catalog });
+    expect(result.document).toMatchObject({ library, parameters: params });
+    expect(result.provenance).toMatchObject({ strategyId, attempts: 1 });
+    expect(result.trustedMedia.size).toBe(0);
+    if (library.includes('FindTheWords')) {
+      expect(result.document.parameters.behaviour.orientations.horizontal).toBe(true);
+      expect(result.document.parameters.behaviour.enableShowSolution).toBe(true);
+    }
+    if (library.includes('AdvancedBlanks')) expect(result.document.parameters.overallFeedback).toEqual([{ from: 0, to: 100, feedback: '' }]);
+  });
+  test.each([
+    ['H5P.FindTheWords 1.4', { wordList: 'SUN,,PLANTS' }],
+    ['H5P.FindTheWords 1.4', { wordList: 'SUN,sun' }],
+    ['H5P.FindTheWords 1.4', { wordList: 'SUN LIGHT,PLANTS' }],
+    ['H5P.FindTheWords 1.4', {}],
+    ['H5P.AdvancedBlanks 1.4', { content: { blanksText: 'Plants use ___ and ___.', blanksList: [[{ text: 'sunlight', isCorrect: true }]] } }],
+    ['H5P.AdvancedBlanks 1.4', { content: { blanksText: 'Plants use ___.', blanksList: [[{ text: 'sunlight', isCorrect: false }]] } }],
+    ['H5P.AdvancedBlanks 1.4', { content: { blanksText: 'Plants use ___.', blanksList: [[{ text: 'sunlight', isCorrect: true }, { text: 'Sunlight', isCorrect: false }]] } }],
+    ['H5P.Flashcards 1.7', { description: 'Recall the term.', cards: [{ text: '', answer: 'Sunlight' }] }],
+    ['H5P.Flashcards 1.7', { description: 'Recall the term.', cards: [{ text: 'Energy source?', answer: 'sunlight/' }] }],
+    ['H5P.Flashcards 1.7', { description: 'Recall the term.', cards: [{ text: 'Energy source?', answer: 'sunlight', imageAltText: 'Invented diagram' }] }]
+  ])('%s rejects an incomplete or inconsistent learner task', async (library, params) => {
+    const completion = jest.fn().mockResolvedValue({ content: JSON.stringify({ title: 'Invalid draft', params }) });
+    await expect(generateStudioActivity({ library, instructions: 'Create pure text practice about photosynthesis.', complete: completion, catalog }))
+      .rejects.toMatchObject({ code: 'H5P_AI_INVALID' });
+    expect(completion).toHaveBeenCalledTimes(2);
+  });
+  test.each(['H5P.Flashcards 1.7', 'H5P.AdvancedBlanks 1.4'])('%s rejects invented media paths', async library => {
+    const params = library.includes('Flashcards')
+      ? { description: 'Recall the term.', cards: [{ text: 'Energy source?', answer: 'sunlight', image: { path: 'images/invented.png' } }] }
+      : { media: { type: { library: 'H5P.Image 1.1', params: { file: { path: 'images/invented.png' } } } }, content: { blanksText: 'Plants use ___.', blanksList: [[{ text: 'sunlight', isCorrect: true }]] } };
+    const completion = jest.fn().mockResolvedValue({ content: JSON.stringify({ title: 'Invalid image draft', params }) });
+    await expect(generateStudioActivity({ library, instructions: 'Create pure text practice about photosynthesis.', complete: completion, catalog }))
+      .rejects.toMatchObject({ code: 'H5P_AI_INVALID' });
+  });
+  test('Flashcards can preserve an owned template image while validating its answer', async () => {
+    const library = 'H5P.Flashcards 1.7';
+    const params = { description: 'Recall the term.', cards: [{ image: { path: 'images/owned.png', mime: 'image/png' }, answer: 'Sunlight' }] };
+    const template = { library, params: { params } };
+    const completion = jest.fn().mockResolvedValue({ content: JSON.stringify({ title: 'Owned image practice', params }) });
+    const result = await generateStudioActivity({ library, template, templateContentId: 'owned-content', instructions: 'Clarify this existing card and preserve its image.', complete: completion, catalog });
+    expect(result.document.parameters.cards[0].image.path).toBe('../content/owned-content/images/owned.png');
+    expect(result.document.parameters.cards[0].answer).toBe('Sunlight');
+  });
+  test('Find the Words preserves supplied settings and rejects a grid with no enabled word direction', async () => {
+    const library = 'H5P.FindTheWords 1.4';
+    const params = { wordList: 'SUN,PLANTS', behaviour: { showVocabulary: false, orientations: { horizontal: false } } };
+    const completion = jest.fn().mockResolvedValue({ content: JSON.stringify({ title: 'Plant words', params }) });
+    const result = await generateStudioActivity({ library, instructions: 'Create a plant word search.', complete: completion, catalog });
+    expect(result.document.parameters.behaviour.showVocabulary).toBe(false);
+    expect(result.document.parameters.behaviour.orientations).toMatchObject({ horizontal: false, vertical: true });
+    const disabled = Object.fromEntries(Object.keys(result.document.parameters.behaviour.orientations).map(key => [key, false]));
+    const invalid = jest.fn().mockResolvedValue({ content: JSON.stringify({ title: 'Plant words', params: { ...params, behaviour: { orientations: disabled } } }) });
+    await expect(generateStudioActivity({ library, instructions: 'Create a plant word search.', complete: invalid, catalog }))
+      .rejects.toMatchObject({ code: 'H5P_AI_INVALID' });
+  });
+});
 
 describe('native Studio AI authoring', () => {
   test('a registered strategy specializes generation and repair within shared H5P validation', async () => {
@@ -247,7 +316,7 @@ describe('native Studio AI authoring', () => {
     expect(() => validateStudioMediaTemplate('H5P.ImageHotspots 1.10', params, catalog)).toThrow();
   });
   test('includes assessment and score-aware feedback constraints in the live prompt', async () => {
-    const completion = complete();
+    const completion = complete(compactChart);
     await generateStudioActivity({ library: 'H5P.Chart 1.2', instructions: 'Create a tree count chart.', complete: completion });
     const prompt = completion.mock.calls[0][0].prompt;
     expect(completion.mock.calls[0][0].jsonMode).toBe(true);
@@ -354,14 +423,14 @@ describe('native Studio AI authoring', () => {
   });
 
   test('creates a structurally checked native draft with private data absent from provenance', async () => {
-    const result = await generateStudioActivity({ library: 'H5P.Chart 1.2', instructions: 'Chart the provided tree counts.', userId: 'teacher', complete: complete(), catalog });
+    const result = await generateStudioActivity({ library: 'H5P.Chart 1.2', instructions: 'Chart the provided tree counts.', userId: 'teacher', complete: complete(compactChart), catalog });
     expect(result.document.library).toBe('H5P.Chart 1.2');
     expect(result.document.parameters.listOfTypes[0].value).toBe(12);
-    expect(result.provenance).toEqual({ model: 'test-model', library: 'H5P.Chart 1.2', strategyId: 'installed-semantics', attempts: 1, validation: 'structural', contractVersion: 1 });
+    expect(result.provenance).toEqual({ model: 'test-model', library: 'H5P.Chart 1.2', strategyId: 'chart-native-data-v1', attempts: 1, validation: 'structural', contractVersion: 1 });
   });
 
   test('repairs one invalid response and rejects repeated invalid output', async () => {
-    const completion = complete().mockResolvedValueOnce({ content: '{bad', model: 'test' });
+    const completion = complete(compactChart).mockResolvedValueOnce({ content: '{bad', model: 'test' });
     const result = await generateStudioActivity({ library: 'H5P.Chart 1.2', instructions: 'Chart the provided tree counts.', complete: completion, catalog });
     expect(result.provenance.attempts).toBe(2);
     const invalid = jest.fn().mockResolvedValue({ content: '{}', model: 'test' });

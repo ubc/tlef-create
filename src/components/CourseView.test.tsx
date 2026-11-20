@@ -12,10 +12,12 @@ const mocks = vi.hoisted(() => ({
   createQuiz: vi.fn(),
   getFolder: vi.fn(),
   getMaterials: vi.fn(),
+  listStudioContents: vi.fn(),
 }));
 
 vi.mock('react-router-dom', () => ({
   useNavigate: () => mocks.navigate,
+  Link: ({ to, children }: { to: string; children: React.ReactNode }) => <a href={to}>{children}</a>,
   useParams: () => ({ courseId: 'course-1' }),
 }));
 
@@ -28,11 +30,7 @@ vi.mock('../hooks/usePubSub', () => ({
 }));
 
 vi.mock('./MaterialUpload', () => ({
-  default: () => <div>Materials</div>,
-}));
-
-vi.mock('./CoursePromptSettings', () => ({
-  default: () => <div>Course Prompts</div>,
+  default: () => <section aria-label="Course Materials">Materials</section>,
 }));
 
 vi.mock('../services/api', () => {
@@ -43,7 +41,7 @@ vi.mock('../services/api', () => {
 
   return {
     ApiError: MockApiError,
-    h5pEditorApi: { listContents: vi.fn().mockResolvedValue({ data: { contents: [] } }) },
+    h5pEditorApi: { listContents: mocks.listStudioContents },
     foldersApi: {
       getFolder: mocks.getFolder,
       deleteFolder: vi.fn(),
@@ -111,6 +109,7 @@ describe('CourseView quiz creation', () => {
       },
     });
     mocks.getMaterials.mockResolvedValue({ materials: [] });
+    mocks.listStudioContents.mockResolvedValue({ data: { contents: [] } });
     mocks.createQuiz.mockResolvedValue({ quiz: createdQuiz });
   });
 
@@ -124,8 +123,8 @@ describe('CourseView quiz creation', () => {
     );
 
     expect(await screen.findByText('Quizzes (1)')).toBeInTheDocument();
-    expect(screen.getByRole('navigation', { name: 'Course setup steps' })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Add your first course material' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Course Materials' })).toBeInTheDocument();
+    expect(await screen.findByText('Linked Studio activities · 0')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Add Quiz' }));
 
@@ -143,7 +142,7 @@ describe('CourseView quiz creation', () => {
     expect(mocks.navigate).toHaveBeenCalledWith('/course/course-1/quiz/quiz-2');
   });
 
-  it('offers one next action that resumes the Quiz at the correct step', async () => {
+  it('marks a Quiz with saved questions complete and opens Preview from its card', async () => {
     mocks.getMaterials.mockResolvedValue({
       materials: [{
         _id: 'material-1',
@@ -161,16 +160,15 @@ describe('CourseView quiz creation', () => {
       </Provider>
     );
 
-    const nextAction = await screen.findByRole('heading', { name: 'Review generated questions' });
-    expect(nextAction).toBeInTheDocument();
-    expect(screen.getByText('Next in Quiz 1 · Stage 4 of 5')).toBeInTheDocument();
-    expect(screen.queryByText(/Step 3 · Quiz step/)).not.toBeInTheDocument();
+    const quizCard = await screen.findByRole('button', { name: /Quiz 1.*Complete.*Preview and export/ });
+    expect(screen.queryByText(/Next in Quiz 1/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Open Quiz 1' })).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Open Quiz 1' }));
-    expect(mocks.navigate).toHaveBeenCalledWith('/course/course-1/quiz/quiz-1?tab=review');
+    fireEvent.click(quizCard);
+    expect(mocks.navigate).toHaveBeenCalledWith('/course/course-1/quiz/quiz-1?tab=preview');
   });
 
-  it('places materials before quizzes and gives each selected setup step different guidance', async () => {
+  it('keeps materials first in reading order and filters Quiz cards', async () => {
     mocks.getMaterials.mockResolvedValue({
       materials: [{
         _id: 'material-1',
@@ -192,13 +190,32 @@ describe('CourseView quiz creation', () => {
     const quizzes = screen.getByRole('heading', { name: 'Quizzes (1)' });
     expect(materials.compareDocumentPosition(quizzes) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: /Course materials/ }));
-    expect(screen.getByRole('heading', { name: '1 course source is ready' })).toBeInTheDocument();
+    const search = screen.getByRole('searchbox', { name: 'Find Quiz' });
+    fireEvent.change(search, { target: { value: 'missing' } });
+    expect(screen.getByText('No matching quizzes.')).toBeInTheDocument();
+    fireEvent.change(search, { target: { value: 'quiz 1' } });
+    expect(screen.getByRole('button', { name: /Quiz 1.*Complete.*Preview and export/ })).toBeInTheDocument();
+  });
 
-    fireEvent.click(screen.getAllByRole('button', { name: /Quizzes/ })[0]);
-    expect(screen.getByRole('heading', { name: 'Review generated questions' })).toBeInTheDocument();
+  it('shows the three most recent linked activities and can expand the full list', async () => {
+    mocks.listStudioContents.mockResolvedValue({
+      data: {
+        contents: [1, 4, 2, 3].map(day => ({
+          contentId: `activity-${day}`,
+          title: `Activity ${day}`,
+          quizId: day === 4 ? 'quiz-1' : undefined,
+          status: 'ready',
+          updatedAt: `2026-07-0${day}T00:00:00Z`
+        }))
+      }
+    });
+    const store = configureStore({ reducer: { quiz: quizReducer } });
+    render(<Provider store={store}><CourseView /></Provider>);
 
-    fireEvent.click(screen.getByRole('button', { name: /Course details/ }));
-    expect(screen.getByRole('heading', { name: 'Test Course is ready' })).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: 'Activity 4' })).toHaveAttribute('href', '/h5p-studio?contentId=activity-4');
+    expect(screen.getByRole('link', { name: 'Quiz 1' })).toHaveAttribute('href', '/course/course-1/quiz/quiz-1?tab=review');
+    expect(screen.queryByRole('link', { name: 'Activity 1' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Show all 4 activities' }));
+    expect(screen.getByRole('link', { name: 'Activity 1' })).toBeInTheDocument();
   });
 });

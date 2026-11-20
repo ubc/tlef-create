@@ -32,6 +32,8 @@ const message = new mongoose.Schema({
   text: { type: String, required: true, maxlength: 12000 }, runId: id,
   clarification: { type: [{ _id: false, question: { type: String, maxlength: 300 }, options: [{ type: String, maxlength: 180 }],
     selectionMode: { type: String, enum: ['single', 'multiple'] }, allowCustomInput: Boolean }], default: [] },
+  // Set when the agent proposed building during Explore; the UI offers a switch.
+  suggestedMode: { type: String, enum: ['build'] },
   createdAt: { type: Date, default: Date.now }
 });
 message.index({ sessionId: 1, key: 1 }, { unique: true });
@@ -66,9 +68,11 @@ const version = new mongoose.Schema({
   owner: { type: id, required: true }, sessionId: { type: id, required: true }, runId: { type: id, required: true },
   number: Number, parentId: id, restoredFromId: id,
   title: String, summary: String, changes: [String], contentId: { type: String, required: true },
+  library: { type: String, maxlength: 255 },
   representation: { type: String, enum: ['course-linked', 'native-fork'], required: true },
   snapshot: mongoose.Schema.Types.Mixed, fingerprint: String,
   reviewSummary: mongoose.Schema.Types.Mixed, sourceReferences: mongoose.Schema.Types.Mixed, nativeSourceContract: mongoose.Schema.Types.Mixed,
+  nativeAssetContract: mongoose.Schema.Types.Mixed,
   authoringSourceContract: mongoose.Schema.Types.Mixed,
   teachingBrief: mongoose.Schema.Types.Mixed,
   nativeTeachingSources: mongoose.Schema.Types.Mixed,

@@ -2,7 +2,10 @@ import { expect, jest, test } from '@jest/globals';
 import { reviewQuestionWithDefaultPolicy } from '../../services/questionSemanticReview.js';
 import { QuestionAIStrategyRegistry } from '../../services/questionAuthoringStrategies.js';
 import { generateWithRework } from '../../services/questionRework.js';
-import { QUESTION_REVIEW_POLICY_VERSION, QUESTION_GOAL_COVERAGE_POLICY_VERSION, QUESTION_REVIEW_VERDICT_FIELDS } from '../../services/questionReviewContract.js';
+import { QUESTION_REVIEW_POLICY_VERSION, QUESTION_GOAL_COVERAGE_POLICY_VERSION, QUESTION_REVIEW_VERDICT_FIELDS,
+  QUESTION_SUPPORT_GOAL_COVERAGE_POLICY_VERSION, requiredLearningGoalReviewMode,
+  requiredLearningGoalReviewInstruction, learningGoalCoverageSummary } from '../../services/questionReviewContract.js';
+import { listH5PTypeAdapters } from '../../config/h5pTypeAdapterRegistry.js';
 import Question from '../../models/Question.js';
 import RejectedQuestionDraft from '../../models/RejectedQuestionDraft.js';
 
@@ -114,4 +117,50 @@ test('the extra coverage check preserves insufficient-evidence priority and neve
   await expect(generateWithRework({ config: {}, generate, onAttempt: async () => {}, enabled: true }))
     .rejects.toMatchObject({ qualityFailureReason: 'EVIDENCE_INSUFFICIENT', repairKind: 'none' });
   expect(generate).toHaveBeenCalledTimes(1); expect(complete).toHaveBeenCalledTimes(1);
+});
+
+const resourceTypes = ['summary', 'information-wall', 'advent-calendar', 'impressive-presentation', 'kewar-code',
+  'timeline', 'chart', 'course-presentation', 'agamotto', 'image-hotspots', 'image-juxtaposition', 'virtual-tour',
+  'interactive-video', 'collage', 'image-slider', 'audio', 'iframe-embed', 'ar-scavenger'];
+const responseTypes = ['discussion', 'documentation-tool', 'structure-strip', 'cornell-notes', 'personality-quiz',
+  'questionnaire', 'audio-recorder'];
+const assessmentTypes = ['multiple-choice', 'true-false', 'flashcard', 'guess-the-answer', 'matching', 'ordering', 'cloze',
+  'mark-the-words', 'single-choice-set', 'essay', 'sort-paragraphs', 'crossword', 'branching-scenario', 'find-the-words',
+  'advanced-blanks', 'flashcards', 'game-map', 'speak-the-words', 'speak-the-words-set', 'h5p-summary', 'arithmetic-quiz',
+  'drag-and-drop', 'memory-game', 'image-pair', 'find-the-hotspot', 'multimedia-choice', 'audio-dictation',
+  'image-sequencing', 'find-multiple-hotspots'];
+
+test('all54 normal contracts have an explicit audited role, with only the two dedicated native-reading aliases admitted', () => {
+  const normal = listH5PTypeAdapters().filter(adapter => adapter.aiEnabled).map(adapter => adapter.type);
+  expect(normal).toHaveLength(54);
+  expect([...resourceTypes, ...responseTypes, ...assessmentTypes].sort()).toEqual([...normal].sort());
+  for (const type of resourceTypes) expect(requiredLearningGoalReviewMode(type)).toBe('instructional-support');
+  for (const type of responseTypes) expect(requiredLearningGoalReviewMode(type)).toBe('learner-response-support');
+  for (const type of assessmentTypes) expect(requiredLearningGoalReviewMode(type)).toBe('assessment');
+  for (const type of ['H5P.IFrameEmbed 1.0', 'H5P.ARScavenger 1.4']) expect(requiredLearningGoalReviewMode(type)).toBe('instructional-support');
+  for (const type of ['H5P.Column 1.18', 'H5P.InteractiveBook 1.11', 'H5P.CoursePresentation 1.26',
+    'H5P.CoursePresentation 1.27', 'H5P.Accordion 1.0', 'H5P.Audio 1.5', 'H5P.Questionnaire 1.3',
+    'H5P.InteractiveVideo 1.28', 'H5P.ThreeImage 0.5', 'H5P.ARScavenger 1.5', 'H5P.IFrameEmbed 1.1',
+    'iframe-embed-lookalike', undefined]) expect(requiredLearningGoalReviewMode(type)).toBe('assessment');
+});
+
+test.each([...resourceTypes, ...responseTypes])('%s keeps exact goal mechanics and records role provenance without changing legacy policy or no-goal readers', questionType => {
+  const summary = learningGoalCoverageSummary(goals, covered, { questionType });
+  expect(summary).toEqual({ goalCoveragePolicyVersion: 'required-goal-coverage-v1', goalCoverage: covered,
+    goalCoverageMode: requiredLearningGoalReviewMode(questionType), goalCoverageModePolicyVersion: QUESTION_SUPPORT_GOAL_COVERAGE_POLICY_VERSION });
+  expect(requiredLearningGoalReviewInstruction(goals, { questionType })).toContain(JSON.stringify(goals));
+  expect(requiredLearningGoalReviewInstruction([], { questionType })).toBe('');
+  expect(learningGoalCoverageSummary([], [], { questionType })).toEqual({});
+  expect(learningGoalCoverageSummary(goals, covered)).toEqual({ goalCoveragePolicyVersion: 'required-goal-coverage-v1', goalCoverage: covered });
+});
+
+test('the arithmetic exception remains assessment and checks actual generator capability rather than demanding an impossible fixed key', () => {
+  const instruction = requiredLearningGoalReviewInstruction(goals, { questionType: 'arithmetic-quiz' });
+  expect(requiredLearningGoalReviewMode('arithmetic-quiz')).toBe('assessment');
+  expect(instruction).toContain('saved generator operation, arithmetic/equation mode, level and active fraction settings');
+  expect(instruction).toContain('Do not demand or invent fixed operands');
+  expect(instruction).toContain('fixed-source-question requirements');
+  expect(learningGoalCoverageSummary(goals, covered, { questionType: 'arithmetic-quiz' })).not.toHaveProperty('goalCoverageMode');
+  expect(requiredLearningGoalReviewInstruction(goals, { questionType: 'essay' }))
+    .toBe(requiredLearningGoalReviewInstruction(goals));
 });

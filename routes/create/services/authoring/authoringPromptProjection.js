@@ -1,5 +1,6 @@
 import { authoringScopeHash, TASK_CONTEXT_LIMITS } from './authoringTaskContext.js';
-import { fail } from './authoringContracts.js';
+import { digest, fail } from './authoringContracts.js';
+import { normalizeAuthoringMaterialImageInventory } from './authoringMaterialImageInventory.js';
 
 export const AGENT_PROMPT_PROJECTION_LIMITS = Object.freeze({ characters: 32000, recentExcerpt: 6000, olderExcerpt: 800 });
 const sourceTools = new Set(['list_materials', 'read_material', 'search_materials', 'read_objectives', 'select_materials', 'select_objectives']);
@@ -12,11 +13,13 @@ function sourceReferences(row) {
   const data = row.result || {};
   const materials = [...(data.material ? [data.material] : []), ...(data.materials || []),
     ...(data.results || []).map(result => result.material)].filter(Boolean);
-  return [...materials.map(material => ({ kind: 'material', id: material.id, sourceVersion: material.sourceVersion })),
+  return [...materials.map(material => ({ kind: 'material', id: material.id, sourceVersion: material.sourceVersion,
+    ...(data.material?.id === material.id && data.imageInventory ? {
+      imageInventoryDigest: digest(normalizeAuthoringMaterialImageInventory(data.imageInventory, material.id)) } : {}) })),
     ...(data.objectives || []).map(objective => ({ kind: 'objective', id: objective.id, quizId: objective.quizId,
       sourceVersion: objective.sourceVersion }))];
 }
-const versionKey = reference => JSON.stringify([reference.kind, reference.id, reference.sourceVersion, reference.quizId || '']);
+const versionKey = reference => JSON.stringify([reference.kind, reference.id, reference.sourceVersion, reference.quizId || '', reference.imageInventoryDigest || '']);
 export function authoringPromptSourceVersions(observations = []) {
   return new Set(observations.flatMap(sourceReferences).filter(reference => reference.sourceVersion
     && ['material', 'objective'].includes(reference.kind)).map(versionKey));
@@ -61,6 +64,10 @@ function currentRow(row) {
   const projected = structuredClone(row);
   const data = projected.result || {};
   if (row.tool === 'read_material') data.observedEnd = row.result.offset + String(row.result.text || '').length;
+  if (row.tool === 'read_material' && data.imageInventory) {
+    const inventory = normalizeAuthoringMaterialImageInventory(data.imageInventory, data.material?.id);
+    if (inventory) data.imageInventory = inventory; else delete data.imageInventory;
+  }
   if (data.summary) data.summary = trim(data.summary, TASK_CONTEXT_LIMITS.summary);
   // Capability descriptions are application guidance; keep their gates and IDs.
   for (const type of data.types || []) {

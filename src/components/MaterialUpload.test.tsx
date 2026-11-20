@@ -46,6 +46,24 @@ describe('MaterialUpload preview', () => {
     mocks.reprocessMaterial.mockResolvedValue({ material: {} });
   });
 
+  it('uploads a file dropped on the course materials heading exactly once', async () => {
+    const onAddMaterial = vi.fn();
+    const file = new File(['example'], 'notes.pdf', { type: 'application/pdf' });
+    render(<MaterialUpload materials={[]} onAddMaterial={onAddMaterial} onRemoveMaterial={vi.fn()} embedded compact />);
+    const panel = screen.getByRole('region', { name: 'Course Materials' });
+    const heading = screen.getByRole('heading', { name: 'Course Materials' });
+
+    fireEvent.dragOver(heading, { dataTransfer: { types: ['text/plain'] } });
+    expect(panel).not.toHaveClass('material-panel-drag-over');
+    const dataTransfer = { types: ['Files'], files: [file] };
+    fireEvent.dragOver(heading, { dataTransfer });
+    expect(panel).toHaveClass('material-panel-drag-over');
+    fireEvent.drop(heading, { dataTransfer });
+    expect(panel).not.toHaveClass('material-panel-drag-over');
+    await vi.waitFor(() => expect(onAddMaterial).toHaveBeenCalledTimes(1));
+    expect(onAddMaterial).toHaveBeenCalledWith(expect.objectContaining({ file, type: 'pdf' }), expect.any(Function));
+  });
+
   it('routes the eye action through the shared material preview', () => {
     render(
       <MaterialUpload

@@ -113,6 +113,52 @@ export interface SourceReference {
   section?: string;
   sectionId?: string;
   previewMode?: 'material';
+  materialImageId?: string;
+  materialImageSha256?: string;
+}
+
+export interface MaterialImageSelection {
+  materialId: string;
+  imageId: string;
+  sha256: string;
+}
+
+export interface MaterialImageMetadata {
+  imageId: string;
+  materialId: string;
+  materialName: string;
+  sourceFile?: string;
+  sourceKind: 'pdf-page-render' | 'docx-embedded';
+  pageNumber?: number;
+  docxImageIndex?: number;
+  sourcePart?: string;
+  relationshipId?: string;
+  context: string;
+  caption: string;
+  mimeType: 'image/png' | 'image/jpeg';
+  width: number;
+  height: number;
+  byteSize: number;
+  sha256: string;
+  sourceReference: SourceReference;
+}
+
+export interface MaterialImageExtraction {
+  version: 'uploaded-material-images-v1';
+  status: 'not-applicable' | 'ready' | 'partial' | 'failed';
+  imageCount: number;
+  skippedCount: number;
+  totalBytes?: number;
+  pageCount?: number;
+  warnings: string[];
+  errorCode?: string;
+  processedAt: string;
+  sourceSha256?: string;
+}
+
+export interface MaterialImageInventory {
+  images: MaterialImageMetadata[];
+  extraction: MaterialImageExtraction | null;
 }
 
 export interface MaterialReferenceDetail {
@@ -209,6 +255,7 @@ export interface Quiz {
     planMode?: 'manual' | 'ai-auto';
     deliveryTarget?: 'h5p-package' | 'canvas-lti';
     targetFormat?: 'column' | 'interactive-book' | 'question-set' | 'standalone' | 'mixed-activity';
+    planCleared?: boolean;
     planItems?: Array<{
       type: string;
       learningObjective: string | null;
@@ -221,6 +268,8 @@ export interface Quiz {
       selectionMode?: 'single' | 'multiple';
       customPrompt?: string;
       useCustomPromptOnly?: boolean;
+      nativeTemplateVersionId?: string;
+      materialImage?: MaterialImageSelection;
       branchingLayers?: number;
       branchingChoices?: number;
       supportingLearningObjectives?: string[];
@@ -228,6 +277,7 @@ export interface Quiz {
     aiConfig?: {
       autoRecommendTotalQuestions?: boolean;
       autoRecommendTotalQuestionsUserSet?: boolean;
+      selectedQuestionTypes?: string[];
       totalQuestions: number;
       approach: 'support' | 'assess' | 'gamify';
       additionalInstructions?: string;
@@ -817,6 +867,19 @@ export interface MaterialIndexRestoration {
 
 // Materials API
 export const materialsApi = {
+  listImages: async (materialId: string): Promise<MaterialImageInventory> => {
+    const response = await apiClient.get<{ data: MaterialImageInventory }>(`/materials/${encodeURIComponent(materialId)}/images`);
+    return response.data;
+  },
+
+  extractImages: async (materialId: string): Promise<MaterialImageInventory> => {
+    const response = await apiClient.post<{ data: MaterialImageInventory }>(`/materials/${encodeURIComponent(materialId)}/images/extract`, {});
+    return response.data;
+  },
+
+  getImageUrl: (materialId: string, imageId: string): string =>
+    `${API_BASE}/api/create/materials/${encodeURIComponent(materialId)}/images/${encodeURIComponent(imageId)}`,
+
   // POST /api/create/materials/upload - Upload files (PDF, DOCX)
   uploadFiles: async (
     folderId: string,
@@ -1084,7 +1147,8 @@ export const plansApi = {
     totalQuestions: number | undefined,
     approach: 'support' | 'assess' | 'gamify',
     additionalInstructions?: string,
-    sessionId?: string
+    sessionId?: string,
+    targetFormat?: string
   ): Promise<{
     recommendedTotalQuestions?: number;
     totalQuestionStrategy?: 'user-specified' | 'ai-recommended';
@@ -1159,7 +1223,8 @@ export const plansApi = {
       totalQuestions,
       approach,
       additionalInstructions,
-      sessionId
+      sessionId,
+      targetFormat
     });
     return response.data;
   },
@@ -1238,6 +1303,8 @@ export interface QuestionConfig {
   branchingLayers?: number;
   branchingChoices?: number;
   supportingLearningObjectiveIds?: string[];
+  nativeTemplateVersionId?: string;
+  materialImage?: MaterialImageSelection;
 }
 
 export interface GenerationPlanReference {
@@ -1253,6 +1320,8 @@ export interface StreamingQuestionConfig {
   learningObjectiveId?: string;
   customPrompt?: string;
   useCustomPromptOnly?: boolean;
+  nativeTemplateVersionId?: string;
+  materialImage?: MaterialImageSelection;
 }
 
 export interface QuestionGenerationJob {
@@ -1262,6 +1331,7 @@ export interface QuestionGenerationJob {
   quizId: string;
   sessionId: string;
   mode: 'append' | 'replace';
+  skipAiReview?: boolean;
   status: 'running' | 'committing' | 'succeeded' | 'partial' | 'failed' | 'interrupted' | 'conflict';
   totalQuestions: number;
   completedQuestions: number;
@@ -1276,9 +1346,13 @@ export interface QuestionGenerationJob {
 
 // Question API
 export const questionsApi = {
+  getPreviewDeviceProfile: (quizId: string, questionIds: string[]): Promise<ApiResponse<H5PDeviceProfile>> => {
+    const query = new URLSearchParams({ ids: questionIds.join(',') });
+    return apiClient.get(`/h5p-preview/quiz/${encodeURIComponent(quizId)}/device-profile?${query}`);
+  },
   startQuestionGeneration: async (
     quizId: string, sessionId: string, questionConfigs: StreamingQuestionConfig[],
-    options: { requestId: string; mode: 'append' | 'replace' }
+    options: { requestId: string; mode: 'append' | 'replace'; retryFromRequestId?: string; skipAiReview?: boolean }
   ): Promise<{ success: boolean; sessionId: string; job: QuestionGenerationJob }> => {
     return apiClient.post('/streaming/generate-questions', { quizId, sessionId, questionConfigs, ...options });
   },
@@ -1293,6 +1367,13 @@ export const questionsApi = {
   abandonUnconfirmedGeneration: async (quizId: string, requestId: string): Promise<QuestionGenerationJob> => {
     const response = await apiClient.post<{ data: { job: QuestionGenerationJob } }>(
       `/streaming/generation-jobs/${encodeURIComponent(requestId)}/abandon`, { quizId }
+    );
+    return response.data.job;
+  },
+
+  stopQuestionGeneration: async (requestId: string): Promise<QuestionGenerationJob> => {
+    const response = await apiClient.post<{ data: { job: QuestionGenerationJob } }>(
+      `/streaming/generation-jobs/${encodeURIComponent(requestId)}/stop`
     );
     return response.data.job;
   },
@@ -1312,6 +1393,7 @@ export const questionsApi = {
       learningObjectiveId?: string;
       customPrompt?: string;
       useCustomPromptOnly?: boolean;
+      materialImage?: MaterialImageSelection;
     }>
   ): Promise<{ ready: boolean }> => {
     const response = await apiClient.post<{ success: boolean; data: { ready: boolean } }>(
@@ -1449,7 +1531,7 @@ export const questionsApi = {
     difficulty: string;
     questionText: string;
     content?: Question['content'];
-    correctAnswer: string | string[] | boolean;
+    correctAnswer: string | string[] | string[][] | boolean | null;
     explanation?: string;
   }): Promise<{ question: Question }> => {
     const response = await apiClient.post<{ success: boolean; data: { question: Question }; message: string }>('/questions', questionData);
@@ -1469,9 +1551,10 @@ export const questionsApi = {
   },
 
   // POST /api/create/questions/:id/regenerate - Regenerate specific question
-  regenerateQuestion: async (id: string, customPrompt?: string): Promise<{ question: Question }> => {
+  regenerateQuestion: async (id: string, customPrompt?: string, requestId?: string): Promise<{ question: Question }> => {
     const response = await apiClient.post<{ success: boolean; data: { question: Question }; message: string }>(`/questions/${id}/regenerate`, {
-      customPrompt: customPrompt || undefined
+      customPrompt: customPrompt || undefined,
+      ...(requestId && { requestId })
     });
     return response.data;
   },
@@ -1495,7 +1578,10 @@ export interface QuestionReviewSummary {
   policyVersion: string;
   checks: Partial<Record<'contentIsValid' | 'answerIsCorrect' | 'rubricIsAppropriate' | 'feedbackIsConsistent' | 'followsInstructorRequest' | 'evidenceIsSufficient', boolean>>;
   arithmeticChecks: number;
-  mediaInspection: 'not-performed';
+  mediaInspection: 'not-performed' | 'vision-performed';
+  imageSHA256?: string;
+  materialImageGenerationReceiptId?: string;
+  visualChecks?: { imageIsReadable: boolean; questionRequiresImage: boolean; answerIsUnambiguous: boolean };
   goalCoveragePolicyVersion?: string;
   goalCoverage?: Array<{ id: string; isCovered: boolean }>;
 }
@@ -1505,7 +1591,7 @@ export interface Question {
   quiz: string;
   learningObjective: string | LearningObjective;
   generationPlan?: string;
-  type: 'multiple-choice' | 'true-false' | 'flashcard' | 'guess-the-answer' | 'summary' | 'discussion' | 'matching' | 'ordering' | 'cloze';
+  type: 'multiple-choice' | 'true-false' | 'flashcard' | 'guess-the-answer' | 'summary' | 'discussion' | 'matching' | 'ordering' | 'cloze' | 'find-the-words' | 'advanced-blanks' | 'flashcards' | 'structure-strip' | 'cornell-notes' | 'information-wall' | 'personality-quiz' | 'advent-calendar' | 'game-map' | 'impressive-presentation' | 'kewar-code' | 'speak-the-words' | 'speak-the-words-set' | 'h5p-summary' | 'questionnaire' | 'timeline' | 'chart' | 'arithmetic-quiz' | 'course-presentation' | 'audio' | 'audio-recorder' | 'drag-and-drop' | 'memory-game' | 'agamotto' | 'image-hotspots' | 'image-juxtaposition' | 'image-pair' | 'find-the-hotspot' | 'multimedia-choice' | 'audio-dictation' | 'image-sequencing' | 'find-multiple-hotspots' | 'virtual-tour' | 'interactive-video' | 'collage' | 'image-slider' | 'iframe-embed' | 'ar-scavenger';
   difficulty: 'easy' | 'moderate' | 'hard';
   questionText: string;
   content: {
@@ -1533,14 +1619,62 @@ export interface Question {
     title?: string;
     additionalNotes?: string;
     keyPoints?: Array<{ title: string; explanation: string }>;
+    wordList?: string[];
+    cards?: Array<{ question: string; answer: string; tip?: string }>;
+    sections?: Array<{ title: string; description: string; weight: number }>;
+    readingText?: string;
+    cuePrompt?: string;
+    notesPrompt?: string;
+    summaryPrompt?: string;
+    properties?: string[];
+    panels?: Array<{ title: string; entries: string[] }>;
+    personalities?: Array<{ name: string; description: string }>;
+    personalityQuestions?: Array<{ question: string; answers: Array<{ text: string; personalities: string[] }> }>;
+    doors?: Array<{ title: string; text: string }>;
+    stages?: Array<{ title: string; question: string; options: Array<{ text: string; isCorrect: boolean }>; explanation: string }>;
+    slides?: Array<{ title: string; text: string }>;
+    encodedText?: string;
+    acceptedAnswers?: string[];
+    inputLanguage?: string;
+    speechQuestions?: Array<{ question: string; acceptedAnswers: string[]; inputLanguage: string }>;
+    intro?: string;
+    statementGroups?: Array<{ statements: string[]; tip: string }>;
+    questionnaireItems?: Array<{ kind: 'open-ended' | 'single-choice' | 'multiple-choice'; question: string; choices: string[]; required: boolean }>;
+    introduction?: string;
+    events?: Array<{ startDate: string; endDate: string; title: string; description: string }>;
+    chartType?: 'bar' | 'pie';
+    description?: string;
+    data?: Array<{ label: string; value: number }>;
+    quizType?: 'arithmetic' | 'linearEquation';
+    arithmeticType?: 'addition' | 'subtraction' | 'multiplication' | 'division';
+    equationType?: 'basic' | 'intermediate' | 'advanced';
+    useFractions?: boolean;
+    maxQuestions?: number;
+    narrationText?: string;
+    audioSynthesisReceiptId?: string;
+    recordingPrompt?: string;
+    dropPairs?: Array<{ draggableText: string; dropZoneLabel: string; explanation: string; tip?: string }>;
+    nativeActivityVersionId?: string;
+    materialImage?: MaterialImageSelection & {
+      version: 'material-image-single-choice-v1';
+      generationReceiptId: string;
+      mime: 'image/png' | 'image/jpeg';
+      width: number;
+      height: number;
+      alt: string;
+    };
   };
-  correctAnswer: string | string[] | boolean;
+  correctAnswer: string | string[] | string[][] | boolean | null;
   explanation?: string;
   order: number;
   reviewStatus: 'pending' | 'approved' | 'needs-review' | 'rejected';
   generationMetadata?: {
     instructorPrompt?: string;
+    nativeTemplateVersionId?: string;
+    materialImageGenerationReceiptId?: string;
+    qualityReview?: 'ai-feedback-reviewed' | 'ai-semantic-reviewed' | 'ai-review-skipped' | 'ai-review-flagged';
     reviewSummary?: QuestionReviewSummary;
+    reviewFlags?: { reason: string; issues: string[] };
     useCustomPromptOnly?: boolean;
     generatedFrom: string[];
     llmModel: string;
@@ -1557,6 +1691,8 @@ export interface Question {
       relevanceScore?: number;
       section?: string;
       sectionId?: string;
+      materialImageId?: string;
+      materialImageSha256?: string;
     }>;
     focusArea?: string;
     bloomLevel?: string;
@@ -1766,15 +1902,33 @@ export const studioAssistantApi = {
     apiClient.post(`/h5p-editor/assistant/sessions/${encodeURIComponent(id)}/resume`, request),
 };
 
+export type AuthoringAudioNarration = { available: false } | {
+  available: true; questionText: string; narrationText: string; explanation: string;
+  aiGeneratedVoice: true; disclosure: string;
+};
+
+export type AuthoringIFrameText = { available: false; reason?: string } | {
+  available: true; questionText: string; readingText: string; explanation: string; textSHA256: string; fileSHA256: string;
+};
+export type AuthoringArScavengerText = { available: false } | { available: true; slots: OwnedArScavengerTextSlot[] };
 export interface AuthoringVersion {
   id: string; number: number; parentId: string | null; restoredFromId: string | null;
   contentId: string; title: string; summary: string; changes: string[];
+  library?: string;
+  // Owner-authorized projection of this version's actual saved native parameters.
+  descriptionSlots?: OwnedImageDescriptionSlot[];
+  // Verified against this exact owned version's reviewed script and saved WAV.
+  audioNarration?: AuthoringAudioNarration;
+  // Verified against this exact owned version's reviewed reading and saved TXT bytes.
+  iframeText?: AuthoringIFrameText;
+  // Complete enabled reading inventory from this exact owned native version.
+  arScavengerText?: AuthoringArScavengerText;
   representation: 'course-linked' | 'native-fork'; state: 'candidate' | 'accepted' | 'rejected'; createdAt: string;
   reviewSummary?: QuestionReviewSummary;
   sourceReferences?: SourceReference[];
   teachingBrief?: AuthoringTeachingBrief | null;
   teachingPlan?: { objectives: StudioAssistantObjective[]; plan: StudioAssistantPlanItem[] } | null;
-  questions: Array<{ id: string; index: number; type: string; text: string; explanation?: string; sourceReferences: SourceReference[]; reviewSummary?: QuestionReviewSummary }>;
+  questions: Array<{ id: string; index: number; type: string; text: string; explanation?: string; sourceReferences: SourceReference[]; reviewSummary?: QuestionReviewSummary; reviewFlags?: { reason: string; issues: string[] } }>;
 }
 export interface AuthoringClarification {
   question: string; options: string[];
@@ -1836,14 +1990,16 @@ export interface AuthoringSession {
   teachingRequirements?: TeachingRequirements;
   teachingBrief?: AuthoringTeachingBrief | null;
   workflow?: AuthoringWorkflow | null;
-  nativePlan?: { version: number; revision: number; status: 'awaiting_approval' | 'generating' | 'generated'; library: string; title: string; brief: string; materialIds: string[]; objectiveIds: string[] } | null;
+  nativePlan?: { version: number; revision: number; status: 'awaiting_approval' | 'generating' | 'generated'; library: string; title: string; brief: string; materialIds: string[]; objectiveIds: string[];
+    materialImage?: MaterialImageSelection & { materialName: string; sourceKind: 'pdf-page-render' | 'docx-embedded'; pageNumber?: number; docxImageIndex?: number };
+  } | null;
   nativeGeneration?: { phase: string; failure?: { code: string; reason: string; message: string; issues: string[]; reviewSummary?: QuestionReviewSummary } | null } | null;
   operations?: AuthoringOperation[];
   id: string; title: string; courseId: string; quizId: string | null; materialIds: string[];
   instructions: string; autoApprove: boolean; revision: number; objectiveIds?: string[]; contextCourse?: boolean;
   status: 'exploring' | 'waiting_for_materials' | 'awaiting_requirements' | 'planning' | 'objectives_ready' | 'awaiting_approval' | 'generating' | 'ready' | 'working' | 'needs_attention' | 'cancelled';
   error: string; currentVersionId: string | null; candidateVersionId: string | null;
-  messages: Array<{ id: string; role: 'user' | 'assistant'; text: string; clarification?: AuthoringClarification[]; createdAt: string }>;
+  messages: Array<{ id: string; role: 'user' | 'assistant'; text: string; clarification?: AuthoringClarification[]; suggestedMode?: 'build'; createdAt: string }>;
   versions: AuthoringVersion[]; assistant: StudioAssistantSession | null;
   taskSteps?: Array<{ name: string; createdAt: string }>;
   tokenUsage?: AuthoringTokenUsage;
@@ -1862,7 +2018,7 @@ export const studioAuthoringApi = {
   list: (): Promise<ApiResponse<{ sessions: Array<Pick<AuthoringSession, 'id' | 'title' | 'status' | 'updatedAt'>> }>> =>
     apiClient.get('/h5p-editor/authoring/sessions'),
   get: (id: string): Promise<ApiResponse<{ session: AuthoringSession }>> => apiClient.get(`/h5p-editor/authoring/sessions/${encodeURIComponent(id)}`),
-  create: (body: AuthoringContextSelection & { requestId: string; quizId?: string; instructions: string; autoApprove: boolean; mode?: AuthoringMode }): Promise<ApiResponse<{ session: AuthoringSession }>> =>
+  create: (body: AuthoringContextSelection & { requestId: string; quizId?: string; instructions: string; autoApprove: boolean; mode?: AuthoringMode; templateContentId?: string }): Promise<ApiResponse<{ session: AuthoringSession }>> =>
     apiClient.post('/h5p-editor/authoring/sessions', body),
   command: (id: string, command: 'message' | 'save_objectives' | 'approve' | 'retry' | 'accept' | 'reject' | 'restore', body: { requestId: string; revision: number; text?: string; clarificationAnswers?: AuthoringClarificationAnswers; objectives?: Array<{ id: string; text: string }>; assistantRevision?: number; versionId?: string; planRevision?: number; context?: AuthoringContextSelection; delivery?: 'queue'; mode?: AuthoringMode }): Promise<ApiResponse<{ session: AuthoringSession }>> =>
     apiClient.post(`/h5p-editor/authoring/sessions/${encodeURIComponent(id)}/${command}`, body),
@@ -1870,7 +2026,10 @@ export const studioAuthoringApi = {
     apiClient.post(`/h5p-editor/authoring/sessions/${encodeURIComponent(id)}/cancel`, { revision }),
 };
 
+export interface H5PDeviceProfile { camera: boolean; recording: boolean; popups: boolean }
 export const h5pEditorApi = {
+  getDeviceProfile: (contentId: string): Promise<ApiResponse<H5PDeviceProfile>> =>
+    apiClient.get(`/h5p-editor/contents/${encodeURIComponent(contentId)}/device-profile`),
   suggestPrompt: (request: { messages: Array<{ role: 'user' | 'assistant'; content: string }>; kind: 'single' | 'collection'; layout: string; activityType: string; selectedQuestionTypes: string[]; evidenceSelected: boolean; quizId?: string; objectiveIds?: string[]; materialIds?: string[]; currentInstructions: string; generateNow: boolean }): Promise<ApiResponse<{ reply: string; nextStep: 'continue' | 'offer' | 'draft'; draft: string }>> =>
     apiClient.post('/h5p-editor/ai/brief', request),
   planActivity: (request: { library: string; kind: 'collection' | 'same-type' | 'mixed'; instructions: string; preferredQuestionType?: string; selectedQuestionTypes?: string[]; quizId?: string; objectiveIds?: string[]; materialIds?: string[] }): Promise<ApiResponse<{ plan: Array<{ questionType: string; count: number; title: string }> }>> =>
@@ -1935,8 +2094,8 @@ export const h5pEditorApi = {
 
 // Export API
 export const exportApi = {
-  exportToH5P: async (quizId: string): Promise<ApiResponse<{ exportId: string; filename: string; downloadUrl: string }>> => {
-    return await apiClient.post(`/export/h5p/${quizId}`);
+  exportToH5P: async (quizId: string, questionId?: string): Promise<ApiResponse<{ exportId: string; filename: string; downloadUrl: string }>> => {
+    return await apiClient.post(`/export/h5p/${quizId}`, questionId ? { questionId } : undefined);
   },
 
   exportToPDF: async (quizId: string, type: 'questions' | 'answers' | 'combined'): Promise<ApiResponse<{ exportId: string; filename: string; downloadUrl: string }>> => {
@@ -2218,3 +2377,58 @@ export const apiKeyApi = {
 
 // Export the API client for other services
 export { apiClient };
+
+export interface OwnedImageDescriptionSlot {
+  kind: 'alt' | 'title';
+  label: string;
+  text: string;
+}
+
+export interface OwnedArScavengerTextSlot { id: string; kind: 'introduction' | 'body' | 'outro'; label: string; text: string }
+
+export interface OwnedMediaActivitySummary {
+  id: string;
+  title: string;
+  library: string;
+  cardCount: number;
+  imageCount?: number;
+  hotspotCount?: number;
+  effectiveRequiredCount?: number;
+  pairCount?: number;
+  optionCount?: number;
+  sentenceCount?: number;
+  sequenceCount?: number;
+  sceneCount?: number;
+  audioCount?: number;
+  videoCount?: number;
+  textTrackCount?: number;
+  slotCount?: number;
+  markerCount?: number;
+  modelCount?: number;
+  patternCount?: number;
+  textSlots?: OwnedArScavengerTextSlot[];
+  descriptionSlots?: OwnedImageDescriptionSlot[];
+  scoringMode?: 'source-native';
+  hasSubmitScreen?: boolean;
+  createdAt?: string;
+  sourceTitle?: string;
+}
+export interface OwnedMediaTemplateSource { contentId: string; title: string; library: string; updatedAt: string }
+export const ownedMediaTemplateApi = {
+  list: async (quizId: string, type?: import('../constants/ownedMediaActivityTypes').OwnedMediaActivityType): Promise<OwnedMediaActivitySummary[]> => {
+    const response = await apiClient.get<{ data: { templates: OwnedMediaActivitySummary[] } }>(`/quizzes/${quizId}/media-templates${type ? `?type=${type}` : ''}`);
+    return response.data.templates;
+  },
+  sources: async (quizId: string, type?: import('../constants/ownedMediaActivityTypes').OwnedMediaActivityType): Promise<OwnedMediaTemplateSource[]> => {
+    const response = await apiClient.get<{ data: { contents: OwnedMediaTemplateSource[] } }>(`/quizzes/${quizId}/media-template-sources${type ? `?type=${type}` : ''}`);
+    return response.data.contents;
+  },
+  pin: async (quizId: string, contentId: string, requestId: string, type?: import('../constants/ownedMediaActivityTypes').OwnedMediaActivityType): Promise<OwnedMediaActivitySummary> => {
+    const response = await apiClient.post<{ data: { template: OwnedMediaActivitySummary } }>(`/quizzes/${quizId}/media-templates/pin`, { contentId, requestId, ...(type && { type }) });
+    return response.data.template;
+  },
+  activity: async (quizId: string, versionId: string): Promise<OwnedMediaActivitySummary> => {
+    const response = await apiClient.get<{ data: { activity: OwnedMediaActivitySummary } }>(`/quizzes/${quizId}/media-activities/${versionId}`);
+    return response.data.activity;
+  }
+};

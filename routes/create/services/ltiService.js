@@ -1,3 +1,4 @@
+import { createMaterialImageQuestionPreviewURLs } from './materialImageQuestionPreviewAssets.js';
 import { createRequire } from 'module';
 import { rewriteLtiAssetUrls, renderContent } from './lumiService.js';
 import Quiz from '../models/Quiz.js';
@@ -7,6 +8,22 @@ import { canvasLtiPlatformConfig } from './canvasLtiPlatformConfig.js';
 import { submitScore } from './gradePassbackService.js';
 import { renderMixedActivityPreview, renderNativeH5PPreview } from './h5pNativePreviewService.js';
 import { buildMixedActivityItemDocument } from './mixedActivityService.js';
+import { createMediaPreviewURLs } from './h5pMediaMaterialization.js';
+import { isNonGradedTextLesson } from './textLessonContracts.js';
+import { isNonGradedDataActivity } from './dataActivityContracts.js';
+import { isNonGradedPracticePresentation } from './practicePresentationContracts.js';
+import { isAudioRecorderType } from './audioRecorderContracts.js';
+import { isUngradedOwnedMediaActivityType } from './ownedMediaActivityContracts.js';
+import { AUDIO_NARRATION_TYPE } from './audioNarrationContracts.js';
+import { IFRAME_TEXT_TYPE } from './iframeTextContracts.js';
+import { projectIFrameTextPreviewDocument } from './iframeTextPreviewAssets.js';
+import { createAudioNarrationPreviewURLs } from './audioNarrationPreviewAssets.js';
+import { isSpeechQuestionType } from './h5pSpeechSupport.js';
+import { interactiveVideoMixedScoringAttributes } from './interactiveVideoScoringPolicy.js';
+import { arScavengerMixedScoringAttributes } from './arScavengerScoringPolicy.js';
+import { AR_SCAVENGER_TYPE } from './arScavengerActivityContracts.js';
+import { prepareArScavengerPreviewDocument, arScavengerPreviewPermissionsPolicy, arScavengerPreviewSandbox } from './arScavengerPreviewPolicy.js';
+import { createArScavengerPreviewURLs } from './arScavengerPreviewAssets.js';
 import { createH5PPreviewToken, verifyH5PPreviewToken } from '../utils/h5pPreviewToken.js';
 
 const require = createRequire(import.meta.url);
@@ -17,6 +34,39 @@ const LTI_PORT = parseInt(process.env.LTI_PORT || '7737', 10);
 const MONGODB_URI = process.env.MONGODB_URI;
 // LTI_PUBLIC_URL must be reachable from Canvas. If Canvas is in Docker, use host.docker.internal
 const LTI_PUBLIC_URL = process.env.LTI_PUBLIC_URL || `http://localhost:${LTI_PORT}`;
+
+export function buildLtiMixedActivityItems(snapshot, { quiz, resourceLinkId, deviceProfiles = new Map() }) {
+  return (snapshot?.questions || []).map((question, index) => ({
+    title: `Question ${index + 1}`,
+    scored: !isNonGradedTextLesson(question.type) && !isNonGradedDataActivity(question.type)
+      && ![AUDIO_NARRATION_TYPE, IFRAME_TEXT_TYPE].includes(question.type) && !isNonGradedPracticePresentation(question.type) && !isAudioRecorderType(question.type)
+      && !isUngradedOwnedMediaActivityType(question.type),
+    // This selects the trusted native handshake, never a model-authored score.
+    ...interactiveVideoMixedScoringAttributes(question, { contentId: `lti-${question._id}` }),
+    ...arScavengerMixedScoringAttributes(question, { contentId: `lti-${question._id}` }),
+    camera: deviceProfiles.get(String(question._id))?.camera === true,
+    popups: question.type === AR_SCAVENGER_TYPE && deviceProfiles.get(String(question._id))?.camera === true && deviceProfiles.get(String(question._id))?.popups === true,
+    microphone: isSpeechQuestionType(question.type) || question.type === 'audio-recorder'
+      || deviceProfiles.get(String(question._id))?.recording === true,
+    recording: question.type === 'audio-recorder' || deviceProfiles.get(String(question._id))?.recording === true,
+    url: `/h5p/mixed/${encodeURIComponent(resourceLinkId)}/${encodeURIComponent(String(question._id))}?token=${encodeURIComponent(createH5PPreviewToken({
+      userId: quiz.createdBy, quizId: quiz._id, questionId: question._id
+    }))}`
+  }));
+}
+
+export async function resolveLtiMixedActivityDeviceProfiles(snapshot, { quiz }) {
+  const profiles = new Map();
+  for (const question of snapshot?.questions || []) {
+    if (question.type !== AR_SCAVENGER_TYPE) continue;
+    const document = await buildMixedActivityItemDocument(snapshot, String(question._id), {
+      mediaOwner: quiz.createdBy, mediaQuizId: quiz._id
+    });
+    const profile = prepareArScavengerPreviewDocument(document);
+    profiles.set(String(question._id), { camera: profile.camera, recording: profile.recording, popups: profile.camera && profile.popups });
+  }
+  return profiles;
+}
 
 /**
  * Start the LTI 1.3 server on a separate port
@@ -81,16 +131,13 @@ export async function startLtiServer() {
 
       if (exportRecord?.canvasExport?.playerMode === 'mixed-activity') {
         const snapshot = exportRecord.canvasExport.mixedActivitySnapshot;
-        const items = (snapshot?.questions || []).map((question, index) => ({
-          title: `Question ${index + 1}`,
-          url: `/h5p/mixed/${encodeURIComponent(quizExportId)}/${encodeURIComponent(String(question._id))}?token=${encodeURIComponent(createH5PPreviewToken({
-            userId: quiz.createdBy,
-            quizId: quiz._id,
-            questionId: question._id
-          }))}`
-        }));
+        const deviceProfiles = await resolveLtiMixedActivityDeviceProfiles(snapshot, { quiz });
+        const items = buildLtiMixedActivityItems(snapshot, { quiz, resourceLinkId: quizExportId, deviceProfiles });
         if (items.length === 0) return res.status(404).send('Mixed Activity snapshot is empty');
         res.removeHeader('Content-Security-Policy');
+        if (items.some(item => item.camera)) {
+          res.setHeader('Permissions-Policy', `camera=(self), microphone=${items.some(item => item.microphone) ? '*' : '()'}`);
+        }
         res.setHeader('Content-Type', 'text/html');
         return res.send(renderMixedActivityPreview({
           title: snapshot.title || quiz.name,
@@ -134,17 +181,35 @@ export async function startLtiServer() {
       const snapshot = exportRecord?.canvasExport?.mixedActivitySnapshot;
       if (!snapshot) return res.status(404).send('Mixed Activity snapshot not found');
 
-      const document = await buildMixedActivityItemDocument(snapshot, req.params.questionId);
+      const document = await buildMixedActivityItemDocument(snapshot, req.params.questionId, { mediaOwner: token.userId, mediaQuizId: quiz._id });
       const mainServerUrl = process.env.H5P_ASSETS_URL || `http://localhost:${process.env.PORT || 8051}`;
-      const html = await renderNativeH5PPreview(document, {
-        contentId: `lti-${req.params.questionId}`,
+      const contentId = `lti-${req.params.questionId}`;
+      const projected = document.packaging?.textAssets?.length ? projectIFrameTextPreviewDocument(document, {
+        owner: token.userId, quizId: quiz._id, contentId
+      }) : document;
+      const html = await renderNativeH5PPreview(projected, {
+        contentId,
+        ...(document.packaging?.textAssets?.length && { integrationBasePath: `${mainServerUrl}/api/create/h5p-preview` }),
         libraryBasePath: `${mainServerUrl}/api/create/h5p-preview/libs`,
         coreBasePath: `${mainServerUrl}/api/create/h5p-preview/core`,
         contentBasePath: `${mainServerUrl}/api/create/h5p-preview/content`,
+        mediaUrls: { ...createMediaPreviewURLs(document, { owner: token.userId, quizId: quiz._id,
+          basePath: `${mainServerUrl}/api/create/h5p-preview/media-assets` }),
+        ...createMaterialImageQuestionPreviewURLs(document, { owner: token.userId, quizId: quiz._id,
+          basePath: `${mainServerUrl}/api/create/h5p-preview/material-image-assets` }),
+        ...createAudioNarrationPreviewURLs(document, { owner: token.userId, quizId: quiz._id,
+          basePath: `${mainServerUrl}/api/create/h5p-preview/audio-assets` }),
+        ...createArScavengerPreviewURLs(document, { owner: token.userId, quizId: quiz._id,
+          basePath: `${mainServerUrl}/api/create/h5p-preview/ar-assets` }) },
         xapiBridge: { questionId: req.params.questionId }
       });
       res.removeHeader('X-Frame-Options');
       res.removeHeader('Content-Security-Policy');
+      const arProfile = prepareArScavengerPreviewDocument(document);
+      if (arProfile.camera) {
+        res.setHeader('Content-Security-Policy', `sandbox ${arScavengerPreviewSandbox(arProfile.recording, arProfile.popups)}`);
+        res.setHeader('Permissions-Policy', arScavengerPreviewPermissionsPolicy(arProfile.recording));
+      }
       res.setHeader('Cache-Control', 'private, no-store');
       return res.type('text/html').send(html);
     } catch (error) {

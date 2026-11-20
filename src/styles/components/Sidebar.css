@@ -42,6 +42,7 @@
     color: var(--color-primary);
     margin: 0;
     text-align: center;
+    text-decoration: none;
 }
 
 /* Create Course Button Specific Styling */

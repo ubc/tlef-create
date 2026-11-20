@@ -1,4 +1,6 @@
+import { removeMaterialImageQuestionReceipts } from '../services/materialImageQuestionGenerationService.js';
 import express from 'express';
+import { removeMediaVersionsForQuizzes } from '../services/h5pMediaVersionService.js';
 import Folder from '../models/Folder.js';
 import '../models/Material.js'; // registers the Material model for populate('materials')
 import { authenticateToken, attachUser } from '../middleware/auth.js';
@@ -266,6 +268,10 @@ router.delete('/:id', authenticateToken, validateMongoId, asyncHandler(async (re
       console.log(`✅ Deleted ${planDeleteResult.deletedCount} generation plans`);
 
       await RejectedQuestionDraft.default.deleteMany({ owner: userId, quiz: { $in: folder.quizzes } });
+      await removeMediaVersionsForQuizzes({ owner: userId, quizIds: folder.quizzes });
+      for (let offset = 0; offset < folder.quizzes.length; offset += 200) {
+        await removeMaterialImageQuestionReceipts({ owner: String(userId), quizIds: folder.quizzes.slice(offset, offset + 200).map(String) });
+      }
 
       // Step 5: Delete all quizzes in this folder
       const quizDeleteResult = await Quiz.default.deleteMany({
@@ -277,6 +283,9 @@ router.delete('/:id', authenticateToken, validateMongoId, asyncHandler(async (re
 
     // Step 6: Delete all materials in this folder
     if (folder.materials.length > 0) {
+      const { deleteMaterialImagesOwned } = await import('../services/materialImageService.js');
+      const ownedMaterials = await Material.default.find({ _id: { $in: folder.materials }, folder: folderId, uploadedBy: userId });
+      for (const material of ownedMaterials) await deleteMaterialImagesOwned(material, { ownerId: String(userId) });
       const materialDeleteResult = await Material.default.deleteMany({
         _id: { $in: folder.materials },
         folder: folderId

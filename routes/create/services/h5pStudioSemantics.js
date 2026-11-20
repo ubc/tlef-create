@@ -1,12 +1,55 @@
 import crypto from 'node:crypto';
 import sanitizeHtml from 'sanitize-html';
 import { libraryProblems } from './h5pStudioCatalog.js';
+import { imageJuxtapositionValidationLibraries } from './imageJuxtapositionSemanticsCompatibility.js';
+import { audioDictationValidationLibraries } from './audioDictationEditorSemantics.js';
 
 const media = new Set(['image', 'audio', 'video', 'file']);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const fail = message => { const error = new Error(message); error.code = 'H5P_AI_INVALID'; throw error; };
+// The installed Multimedia Choice question and confirmation editors have
+// different native HTML palettes. Preserve their safe native tags instead of
+// stripping pre/code/div or admitting lists/tables the native enforcer removes.
+const multimediaChoiceHtmlTags = Object.freeze({
+  'params.question': ['p', 'br', 'strong', 'em', 'sub', 'sup', 'h2', 'h3', 'pre', 'code', 'div', 'span', 'b', 'i'],
+  'params.l10n.confirmCheck.body': ['p', 'br', 'strong', 'em', 'code', 'div', 'span', 'b', 'i', 'del', 'u', 's'],
+  'params.l10n.confirmRetry.body': ['p', 'br', 'strong', 'em', 'code', 'div', 'span', 'b', 'i', 'del', 'u', 's']
+});
 
 function runtimeDefaults(library, params) {
+  if (library.startsWith('H5P.SimpleMultiChoice ')) {
+    // Its constructor reads optional feedback groups for every alternative.
+    for (const alternative of params.alternatives || []) alternative.feedback ??= {};
+  }
+  if (library.startsWith('H5P.Timeline ')) {
+    // The native wrapper reads date.asset.thumbnail for text-only dates too.
+    params.timeline.asset ??= {};
+    for (const event of params.timeline.date || []) event.asset ??= {};
+  }
+  if (library.startsWith('H5P.SpeakTheWordsSet ')) {
+    // The result screen passes this optional list to Question unconditionally.
+    params.overallFeedback ??= [{ from: 0, to: 100, feedback: '' }];
+  }
+  if (library.startsWith('H5P.PersonalityQuiz ')) {
+    // The native renderer reads .image.file even when optional images are absent.
+    params.titleScreen.image ??= {};
+    for (const outcome of params.personalities || []) outcome.image ??= {};
+    for (const question of params.questions || []) {
+      question.image ??= {};
+      for (const answer of question.answers || []) {
+        answer.image ??= {};
+        // Its runtime splits on comma + space; normalize typed associations
+        // from saved templates without changing their declared outcome names.
+        if (typeof answer.personality === 'string') answer.personality = answer.personality.split(',').map(name => name.trim()).join(', ');
+      }
+    }
+  }
+  if (library.startsWith('H5P.GameMap ')) {
+    for (const element of params.gamemapSteps?.gamemap?.elements || []) {
+      if (element.type !== 'stage') continue;
+      for (const name of ['specialStageType', 'specialStageExtraLives', 'specialStageExtraTime', 'specialStageLinkURL', 'specialStageLinkTarget']) delete element[name];
+    }
+  }
   if (library.startsWith('H5P.DragQuestion ')) {
     const { elements = [], dropZones = [] } = params.question?.task || {};
     if (elements.some(item => item.dropZones?.some(index => Number(index) >= dropZones.length)) || dropZones.some(item => item.correctElements?.some(index => Number(index) >= elements.length))) fail('Drag and Drop references a missing element or drop zone.');
@@ -59,7 +102,10 @@ export function normalizeStudioParameters(library, parameters, libraries, truste
         });
         const hidden = matches?.length && !(child.showWhen.type === 'and' ? matches.every(Boolean) : matches.some(Boolean));
         // H5PEditor.Group propagates optional to each child (e.g. video overrides).
-        const normalized = inspect(field.optional || hidden ? { ...child, optional: true } : child, value[child.name], `${location}.${child.name}`, depth + 1);
+        // Game Map's custom stage widget hides special-stage-only fields on a
+        // normal checkpoint without expressing that visibility in showWhen.
+        const inactiveSpecialField = library.startsWith('H5P.GameMap ') && value.type === 'stage' && child.name.startsWith('specialStage');
+        const normalized = inspect(field.optional || hidden || inactiveSpecialField ? { ...child, optional: true } : child, value[child.name], `${location}.${child.name}`, depth + 1);
         if (normalized !== undefined) result[child.name] = normalized;
       }
       // Some older semantics mark the group required but every child optional.
@@ -86,6 +132,10 @@ export function normalizeStudioParameters(library, parameters, libraries, truste
       };
     }
     if (media.has(field.type)) {
+      // The Drag editor may serialize its unused optional background as {}.
+      // Treat only this empty placeholder as absence; malformed files still fail.
+      if (library.startsWith('H5P.DragQuestion ') && location === 'params.question.settings.background'
+        && field.optional && object(value) && !Object.keys(value).length) return undefined;
       const items = ['audio', 'video'].includes(field.type) ? value : [value];
       if (!Array.isArray(items) || !items.length) fail(`Real ${field.type} is required: ${location}`);
       const files = items.map(file => {
@@ -98,7 +148,13 @@ export function normalizeStudioParameters(library, parameters, libraries, truste
       if (typeof value !== 'string' || value.length > Math.min(field.maxLength ?? 50000, 50000)) fail(`Invalid text: ${location}`);
       if (!field.optional && field.default === undefined && !sanitizeHtml(value, { allowedTags: [], allowedAttributes: {} }).trim()) fail(`Required text: ${location}`);
       if (field.regexp?.pattern && !new RegExp(field.regexp.pattern, (field.regexp.modifiers || '').replace(/g/g, '')).test(value)) fail(`Text has the wrong format: ${location}`);
-      return sanitizeHtml(value, { allowedTags: field.widget === 'html' ? ['p', 'br', 'strong', 'em', 'b', 'i', 'ul', 'ol', 'li', 'h2', 'h3', 'sub', 'sup', 'blockquote', 'table', 'tr', 'td', 'th', 'tbody'] : [], allowedAttributes: {} });
+      // QR payload is literal text, never HTML. HTML entity escaping would
+      // change the actual encoded content (for example & becomes &amp;).
+      if (library.startsWith('H5P.KewArCode ') && location === 'params.text') return value;
+      const htmlTags = library === 'H5P.MultiMediaChoice 0.3' ? multimediaChoiceHtmlTags[location] : undefined;
+      return sanitizeHtml(value, { allowedTags: field.widget === 'html'
+        ? htmlTags || ['p', 'br', 'strong', 'em', 'b', 'i', 'ul', 'ol', 'li', 'h2', 'h3', 'sub', 'sup', 'blockquote', 'table', 'tr', 'td', 'th', 'tbody']
+        : [], allowedAttributes: {} });
     }
     if (field.type === 'number') {
       if (typeof value !== 'number' || !Number.isFinite(value) || value < (field.min ?? -Infinity) || value > (field.max ?? Infinity)) fail(`Invalid number: ${location}`);
@@ -110,7 +166,8 @@ export function normalizeStudioParameters(library, parameters, libraries, truste
     }
     if (field.type === 'select') {
       const values = field.multiple ? value : [value];
-      if (!field.options && field.widget === 'dynamicCheckboxes') {
+      if ((!field.options && field.widget === 'dynamicCheckboxes')
+        || (library.startsWith('H5P.GameMap ') && field.widget === 'gamemapdynamiccheckboxes')) {
         if (!Array.isArray(values) || values.some(item => !/^(0|[1-9]\d{0,2})$/.test(String(item)))) fail(`Invalid dynamic selection: ${location}`);
         return values.map(String);
       }
@@ -244,7 +301,9 @@ export function studioMediaPaths(parameters) {
   const walk = value => {
     if (!value || typeof value !== 'object') return;
     if (typeof value.path === 'string' && typeof value.mime === 'string') paths.push(value.path);
-    Object.values(value).forEach(walk);
+    Object.entries(value).forEach(([key, item]) => {
+      if (key !== 'metadata' && key !== 'copyright') walk(item);
+    });
   };
   walk(parameters);
   return paths;
@@ -255,7 +314,30 @@ export function studioMediaPaths(parameters) {
 // this map to authorize a generated file or copy from another user's content.
 export function validateStudioMediaTemplate(library, parameters, catalog) {
   const type = catalog.types.find(item => item.machineName === library.split(' ')[0]);
-  if (type?.category !== 'Media activities') return parameters;
+  // Media classification must not impose the AI list/text bounds on existing
+  // manual content. This exact native type already saves through Lumi's own
+  // semantics/file/ownership checks; AI admission uses its owned-template policy.
+  const virtualTour = library === 'H5P.ThreeImage 0.5' ? catalog.libraries?.get(library)?.descriptor : undefined;
+  if (virtualTour?.machineName === 'H5P.ThreeImage' && virtualTour.majorVersion === 0
+    && virtualTour.minorVersion === 5 && virtualTour.patchVersion === 8) return parameters;
+  const interactiveVideo = library === 'H5P.InteractiveVideo 1.28' ? catalog.libraries?.get(library)?.descriptor : undefined;
+  if (interactiveVideo?.machineName === 'H5P.InteractiveVideo' && interactiveVideo.majorVersion === 1
+    && interactiveVideo.minorVersion === 28 && interactiveVideo.patchVersion === 37) return parameters;
+  const multipleHotspots = library === 'H5P.ImageMultipleHotspotQuestion 1.0'
+    ? catalog.libraries?.get(library)?.descriptor : undefined;
+  if (multipleHotspots?.machineName === 'H5P.ImageMultipleHotspotQuestion' && multipleHotspots.majorVersion === 1
+    && multipleHotspots.minorVersion === 0 && multipleHotspots.patchVersion === 1) return parameters;
+  const sequencing = library === 'H5P.ImageSequencing 1.1'
+    ? catalog.libraries?.get('H5P.ImageSequencing 1.1')?.descriptor : undefined;
+  if (sequencing?.machineName === 'H5P.ImageSequencing' && sequencing.majorVersion === 1
+    && sequencing.minorVersion === 1 && sequencing.patchVersion === 0) return parameters;
+  // DragQuestion now also has a fresh pure-text lane. Existing image templates
+  // still pass the same native file/reference checks as other media activities.
+  const dragMedia = library.startsWith('H5P.DragQuestion ') && (studioMediaPaths(parameters).length
+    || parameters?.question?.settings?.background !== undefined
+      && !(object(parameters.question.settings.background) && !Object.keys(parameters.question.settings.background).length)
+    || parameters?.question?.task?.elements?.some(element => element.type?.library !== 'H5P.AdvancedText 1.1'));
+  if (type?.category !== 'Media activities' && !dragMedia) return parameters;
   // The native video editor adds one blank optional subtitle row by default.
   // Discard that placeholder rather than rejecting a valid video without captions.
   // This is an editor boundary only; AI output retains strict required-file checks.
@@ -283,7 +365,10 @@ export function validateStudioMediaTemplate(library, parameters, catalog) {
     Object.values(value).forEach(child => visit(child, depth + 1));
   };
   visit(parameters);
-  const normalized = normalizeStudioParameters(library, parameters, catalog.libraries, references);
+  const validationLibraries = library === 'H5P.ImageJuxtaposition 1.5'
+    ? imageJuxtapositionValidationLibraries(parameters, catalog.libraries)
+    : audioDictationValidationLibraries(library, parameters, catalog.libraries);
+  const normalized = normalizeStudioParameters(library, parameters, validationLibraries, references);
   if (!studioMediaPaths(normalized).length) fail('Add real media and complete the required fields before saving or previewing.');
   return parameters;
 }

@@ -153,6 +153,7 @@ describe('Sidebar Redux quiz synchronization', () => {
         expect.any(Function)
       );
     });
+    expect(screen.getByRole('link', { name: 'CREATE Dashboard' })).toHaveAttribute('href', '/');
   });
 
   it('opens course creation when the Dashboard empty-state requests it', async () => {

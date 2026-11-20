@@ -1,3 +1,8 @@
+import { isOwnedMediaActivityType, normalizeOwnedMediaActivityContent } from './ownedMediaActivityContracts.js';
+import { AUDIO_NARRATION_TYPE, normalizeAudioNarrationContent } from './audioNarrationContracts.js';
+import { isTextActivityQuestionType, normalizeTextActivityContent } from './textActivityQuestionStrategy.js';
+import { normalizeMaterialImageReference } from './materialImageQuestionContracts.js';
+
 /**
  * H5P Mark the Words accepts one marked token per asterisk pair. Models and
  * manual editors sometimes produce a phrase such as `*normal force*`, which
@@ -25,13 +30,17 @@ export function normalizeMarkTheWordsText(text = '') {
  */
 export function formatContentForDatabase(generatedQuestion, questionType) {
   const c = generatedQuestion.content || {};
+  if (questionType === AUDIO_NARRATION_TYPE) return normalizeAudioNarrationContent(c, { strict: false });
+  if (isOwnedMediaActivityType(questionType)) return normalizeOwnedMediaActivityContent(questionType, c, { strict: false });
+  if (isTextActivityQuestionType(questionType)) return normalizeTextActivityContent(questionType, c);
 
   switch (questionType) {
     case 'multiple-choice':
     case 'true-false':
       return {
         options: c.options || generatedQuestion.options || [],
-        selectionMode: c.selectionMode || generatedQuestion.selectionMode || 'single'
+        selectionMode: c.selectionMode || generatedQuestion.selectionMode || 'single',
+        ...(c.materialImage !== undefined && { materialImage: normalizeMaterialImageReference(c.materialImage, { generated: true }) })
       };
 
     case 'flashcard':

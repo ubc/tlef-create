@@ -68,6 +68,43 @@ const fixture = (decision = { action: 'revise_questions', questionIndices: [1, 2
 };
 afterEach(() => jest.restoreAllMocks());
 
+describe('owned Memory Game course revision guards', () => {
+  test('an existing private result derives its immutable origin and forwards stable paid-operation fields', async () => {
+    const value = fixture({ action: 'revise_questions', questionIndices: [1] });
+    const activityId = 'aaaaaaaaaaaaaaaaaaaaaaaa', templateId = 'bbbbbbbbbbbbbbbbbbbbbbbb';
+    value.options.current.snapshot.questions[0].type = 'memory-game';
+    value.options.current.snapshot.questions[0].content = { nativeActivityVersionId: activityId };
+    value.options.allowedQuestionTypes = [...allowedQuestionTypes, 'memory-game'];
+    value.dependencies.resolveMediaActivityVersion = jest.fn(async () => ({ id: activityId, templateVersionId: templateId }));
+    value.dependencies.resolveMediaTemplate = jest.fn(async () => ({ id: templateId }));
+    value.dependencies.generate = jest.fn(async () => ({ success: true, questionData: { questionText: 'A grounded matching task', content: { nativeActivityVersionId: activityId },
+      correctAnswer: null, explanation: 'Grounded description.', generationMetadata: { ...structuredClone(reviewed), nativeTemplateVersionId: templateId } } }));
+    const result = await value.service()(value.options);
+    expect(value.dependencies.resolveMediaActivityVersion).toHaveBeenCalledWith(activityId, { owner, quizId });
+    expect(value.dependencies.resolveMediaTemplate).toHaveBeenCalledWith(templateId, { owner, quizId });
+    expect(value.dependencies.generate).toHaveBeenCalledTimes(1);
+    expect(value.dependencies.generate).toHaveBeenCalledWith(expect.objectContaining({ quizId, userId: owner, questionId: '000000000000000000000001',
+      requestId: 'test-request-12345678', nativeTemplateVersionId: templateId, maxGenerationAttempts: 1 }));
+    expect(result.snapshot.settings.planItems.find(row => row.type === 'memory-game').nativeTemplateVersionId).toBe(templateId);
+  });
+  test('a new Memory task cannot infer a template from an unrelated saved row before evidence or paid work', async () => {
+    const value = fixture({ action: 'revise_questions', questionIndices: [1], questionType: 'memory-game' });
+    value.options.allowedQuestionTypes = [...allowedQuestionTypes, 'memory-game'];
+    value.dependencies.resolveMediaTemplate = jest.fn();
+    await expect(value.service()(value.options)).rejects.toMatchObject({ code: 'MEMORY_TEMPLATE_REQUIRED' });
+    expect(value.dependencies.generate).not.toHaveBeenCalled(); expect(value.dependencies.retrieve).not.toHaveBeenCalled();
+    expect(value.dependencies.resolveMediaTemplate).not.toHaveBeenCalled();
+  });
+  test('foreign origin failure occurs before model work and leaves the current snapshot intact', async () => {
+    const value = fixture({ action: 'revise_questions', questionIndices: [1] });
+    value.options.current.snapshot.questions[0].type = 'memory-game'; value.options.current.snapshot.questions[0].content = { nativeActivityVersionId: 'aaaaaaaaaaaaaaaaaaaaaaaa' };
+    value.options.allowedQuestionTypes = [...allowedQuestionTypes, 'memory-game']; const before = structuredClone(value.options.current);
+    value.dependencies.resolveMediaActivityVersion = jest.fn(async () => { throw Object.assign(new Error('Unavailable'), { code: 'H5P_MEDIA_NOT_FOUND' }); });
+    await expect(value.service()(value.options)).rejects.toMatchObject({ code: 'H5P_MEDIA_NOT_FOUND' });
+    expect(value.dependencies.generate).not.toHaveBeenCalled(); expect(value.options.current).toEqual(before);
+  });
+});
+
 describe('course question revision planning', () => {
   test('shrinks from the end while preserving the last question for each saved objective', () => {
     const result = plan({ questionIndices: [], targetQuestionCount: 2 });
@@ -453,5 +490,29 @@ describe('explicit learning-objective changes within a batch proposal', () => {
     unauthorized.options.current.snapshot = threeObjectives(); unauthorized.options.latestRequest = 'Keep 2 questions';
     await expect(unauthorized.service()(unauthorized.options)).rejects.toThrow('explicitly authorize excluding');
     expect(unauthorized.dependencies.generate).not.toHaveBeenCalled(); expect(unauthorized.dependencies.findMaterials).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('material-image questions retain their visual-review boundary in course chat', () => {
+  test('blocks a selected visual question before evidence or model work, including a requested type change', async () => {
+    const value = fixture({ action: 'revise_questions', questionIndices: [1], questionType: 'true-false' });
+    const image = { materialId, imageId: 'mi_' + 'a'.repeat(32), sha256: 'b'.repeat(64) };
+    value.options.current.snapshot.questions[0].type = 'multiple-choice';
+    value.options.current.snapshot.questions[0].content.materialImage = image;
+    const before = structuredClone(value.options.current);
+    await expect(value.service()(value.options)).rejects.toMatchObject({ code: 'MATERIAL_IMAGE_QUESTION_READ_ONLY' });
+    expect(value.dependencies.generate).not.toHaveBeenCalled(); expect(value.dependencies.retrieve).not.toHaveBeenCalled();
+    expect(value.options.current).toEqual(before);
+  });
+  test('blocks a count extension from an image-based Blueprint row before model work', async () => {
+    const value = fixture({ action: 'revise_questions', questionIndices: [], targetQuestionCount: 2 });
+    const source = value.options.current.snapshot;
+    source.questions = [{ ...question(1), type: 'multiple-choice' }];
+    source.learningObjectives = [source.learningObjectives[0]];
+    source.settings.planItems = [{ type: 'multiple-choice', learningObjective: lo1, count: 1, difficulty: 'moderate',
+      materialImage: { materialId, imageId: 'mi_' + 'a'.repeat(32), sha256: 'b'.repeat(64) } }];
+    await expect(value.service()(value.options)).rejects.toMatchObject({ code: 'MATERIAL_IMAGE_QUESTION_READ_ONLY' });
+    expect(value.dependencies.generate).not.toHaveBeenCalled(); expect(value.dependencies.retrieve).not.toHaveBeenCalled();
   });
 });

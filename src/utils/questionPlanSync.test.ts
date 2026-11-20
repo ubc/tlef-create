@@ -35,6 +35,38 @@ const question = (
 });
 
 describe('reconcilePlanItemsWithQuestions', () => {
+  it('keeps text-only and distinct image rows separate even with the same objective and question type', () => {
+    const first = { materialId: 'material', imageId: 'image-a', sha256: 'a'.repeat(64) };
+    const second = { materialId: 'material', imageId: 'image-b', sha256: 'b'.repeat(64) };
+    const visual = (id: string, image: typeof first) => question(id, { content: { selectionMode: 'single', materialImage: {
+      ...image, version: 'material-image-single-choice-v1', generationReceiptId: 'receipt', mime: 'image/png', width: 100, height: 100, alt: 'Diagram'
+    } } });
+    const rows = [planItem({ id: 'text' }), planItem({ id: 'image-a', materialImage: first }), planItem({ id: 'image-b', materialImage: second })];
+    const restored = reconcilePlanItemsWithQuestions(rows, [question('text'), visual('first', first), visual('second', second), visual('third', second)]);
+    expect(restored.map(row => [row.id, row.count])).toEqual([['text', 1], ['image-a', 1], ['image-b', 2]]);
+  });
+  it('recreates an image row with only its original extracted image pointer', () => {
+    const pointer = { materialId: 'material', imageId: 'image', sha256: 'a'.repeat(64) };
+    const imageQuestion = question('image-question', { content: { selectionMode: 'single', materialImage: {
+      ...pointer, version: 'material-image-single-choice-v1', generationReceiptId: 'receipt', mime: 'image/png', width: 100, height: 100, alt: 'Diagram'
+    } } });
+    expect(reconcilePlanItemsWithQuestions([], [imageQuestion])[0].materialImage).toEqual(pointer);
+  });
+  it.each(['memory-game', 'agamotto', 'image-hotspots', 'image-juxtaposition', 'image-pair', 'find-the-hotspot', 'multimedia-choice', 'audio-dictation'] as const)('keeps two %s template rows separate and restores the original base rather than the generated result', type => {
+    const a = 'a'.repeat(24), b = 'b'.repeat(24), result = 'c'.repeat(24);
+    const rows = [planItem({ id: 'memory-a', type, nativeTemplateVersionId: a }), planItem({ id: 'memory-b', type, nativeTemplateVersionId: b })];
+    const media = (id: string, base: string) => question(id, { type, correctAnswer: null,
+      content: { nativeActivityVersionId: result }, generationMetadata: { nativeTemplateVersionId: base, generatedFrom: [], llmModel: 'test', generationPrompt: '', confidence: 1, processingTime: 1 } });
+    const restored = reconcilePlanItemsWithQuestions(rows, [media('a1', a), media('b1', b), media('b2', b)]);
+    expect(restored.map(row => [row.id, row.nativeTemplateVersionId, row.count])).toEqual([['memory-a', a, 1], ['memory-b', b, 2]]);
+    const added = reconcilePlanItemsWithQuestions([], [media('fresh', b)]);
+    expect(added[0]).toMatchObject({ type, nativeTemplateVersionId: b, count: 1 });
+  });
+  it('can recreate a manual Memory row from its unchanged owned version reference', () => {
+    const id = 'a'.repeat(24);
+    expect(reconcilePlanItemsWithQuestions([], [question('manual', { type: 'memory-game', learningObjective: undefined, content: { nativeActivityVersionId: id }, correctAnswer: null })])[0])
+      .toMatchObject({ nativeTemplateVersionId: id, customPrompt: 'Question manual', useCustomPromptOnly: true });
+  });
   it('reduces a persisted plan count to the current Redux question count', () => {
     const currentPlan = [planItem()];
     const reconciled = reconcilePlanItemsWithQuestions(

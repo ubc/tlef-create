@@ -1361,7 +1361,7 @@
       "installedAssetSha256": {
         "dist/52fbb3a8dc60fa962e89.svg": "4c08d56c6c92ac523247839fb21f8cdc0effc135232e5d1f3b9d5357038a6de4",
         "dist/h5p-kewar-code.css": "5504744d225a15cad0c8291d4cc64a8425c90891cec11e0400a4f03350550721",
-        "dist/h5p-kewar-code.js": "c0b8d6c8743d4e228dfd49a2419f9097e0e392ce4af1393124c58f936a416189",
+        "dist/h5p-kewar-code.js": "7dbf998e39aa8f85d6ae89d5510f4464e908774cfda0232c6987aceeac31fb3d",
         "icon.svg": "f565543c81a9aa50c7f91c232bbeeb7b2b0be3c0f3c99dbd4aa056235d023896",
         "language/af.json": "05734ebe3d1e0ea779ffb124d6919dca16850f5a09ed4fe9ee4647607a009dcb",
         "language/ar.json": "9077e96ac599c4f98d98bda203b4772c918c2bdef14f47b9e92c2a9a9ecfb3f3",
@@ -1384,7 +1384,29 @@
         "language/sw.json": "39379fe9c18229fdfe5f48d813f22f29408f446c1484bf9b783e9c478f641077",
         "library.json": "bfafb0a711a17476dcf94e0f4f3d46d851af644ff2bec22d7268aed82bbf8fdf",
         "semantics.json": "f7285f36937003657f343eeef43e4f217ad92ffedc7ec1b0ab6d08298e738fe5"
-      }
+      },
+      "createPatches": [
+        {
+          "id": "create-kewar-utf8",
+          "path": "dist/h5p-kewar-code.js",
+          "reason": "Encode multilingual QR payloads using the existing UTF-8 byte encoder instead of truncating UTF-16 code units.",
+          "source": "https://github.com/otacke/h5p-kewar-code/tree/3e0ec55bb40b5cf177f5664f378300f4d9e0141e",
+          "sourceCommit": "3e0ec55bb40b5cf177f5664f378300f4d9e0141e",
+          "sourceArchiveSha256": "43f224da87ef7834fdd4ba8a5584226beaca1bccd7213ce5872a1a32ac982394",
+          "sourceLockfileSha256": "d85fd16b4e83cb631352d531f37920496b92ba69a858cb1fdacd805408c2db9f",
+          "sourcePatchSha256": "e3c54ae8ed2c37f058466760e531754d21714744b32da113a1d5d274fcc39afe",
+          "buildCommands": [
+            "npm ci --ignore-scripts --no-audit --no-fund",
+            "npm_package_name=h5p-kewar-code node node_modules/webpack/bin/webpack.js --mode=production"
+          ],
+          "nodeVersion": "22.22.3",
+          "webpackVersion": "5.88.1",
+          "upstreamUnmodifiedBundleSha256": "c0b8d6c8743d4e228dfd49a2419f9097e0e392ce4af1393124c58f936a416189",
+          "installedPatchedBundleSha256": "7dbf998e39aa8f85d6ae89d5510f4464e908774cfda0232c6987aceeac31fb3d",
+          "releaseStatus": "CREATE local patch to upstream1.2.2; not a new Hub release",
+          "sourcePatchPath": "scripts/h5p/patches/kewar-utf8.patch"
+        }
+      ]
     },
     {
       "directory": "H5P.Link-1.3",
@@ -2629,6 +2651,244 @@
         "h5p-core/styles/h5p-tooltip.css"
       ],
       "reason": "Only trailing whitespace and terminal blank-line normalization for git diff --check."
+    },
+    {
+      "path": "h5p-libs/H5P.MultiMediaChoice-0.3/dist/h5p-multi-media-choice.js",
+      "reason": "Decode optional header alt/title and expand/minimize labels once before Question.setImage. Only this MMC image-header instance uses an identity attribute formatter, so both image attributes and native zoom-button ARIA receive plain text. No source parameters or shared Question change.",
+      "source": "Repository-vendored H5P.MultiMediaChoice 0.3.44; exact original compiled asset retained in the apply backup.",
+      "sourceAssetSha256": "30736b38b436fe9424920bc7a21e25a14a8a8603933bafddd329ad2cb972d466",
+      "installedAssetSha256": "c51b3ab53820a35b470131935caeaac6feade3a15a87639534cd346e3f6cceaf",
+      "reproduce": "python3 scripts/h5p/patches/multimedia-choice-header-plain-attributes.py --apply --backup <unused-directory>",
+      "reviewedUpstreamCandidate": {
+        "source": "https://hub-api.h5p.org/v1/content-types/H5P.MultiMediaChoice",
+        "version": "0.3.77",
+        "archiveSha256": "f75e5c158bee36544b232654e6c20795d08ad0ef6d475c76a048ae7908580c86",
+        "applied": false,
+        "reason": "Candidate retains the same direct alt/title call; upgrading does not resolve the reproduced defect."
+      },
+      "supersededLocalAssetSha256": "48a0b33d3f677b6bfdc1b495f74ad9ce765a6cf1ddc5ea37fa3514d176573244",
+      "supersededReason": "Image-only amp compensation preserved img attributes but left the zoom button with raw serialized entities."
+    },
+    {
+      "path": "h5p-libs/H5P.Dictation-1.3/dist/h5p-dictation.js",
+      "reason": "Dictation AudioButton disablePause uses the existing per-instance Audio toggle API while playing; end/explicit stop enables before native quota decrement. This blocks keyboard and pointer pausing without changing shared Audio, teacher parameters or scoring. Retry retains native reset/load behavior.",
+      "source": "Repository-vendored H5P.Dictation 1.3.9; exact original compiled asset retained in the apply backup.",
+      "sourceAssetSha256": "c413771d987ce72bb762a1cb4201f57fceb01db94c9ab5208f2427bc7580efa9",
+      "installedAssetSha256": "c0308dd2367644dc737b2a226982ef9296bc169990eb02da265842bed660539f",
+      "reproduce": "python3 scripts/h5p/patches/dictation-disable-pause-toggle.py --apply --backup <unused-directory>",
+      "reviewedUpstreamCandidate": {
+        "source": "https://hub-api.h5p.org/v1/content-types/H5P.Dictation",
+        "version": "1.3.3",
+        "archiveSha256": "76e20a860d346ac6ba170d74aa1e244879f3497cca4f924706c0eb0516c4a59a",
+        "applied": false,
+        "reason": "Hub package is older than installed 1.3.9 and retains both CSS-only call sites."
+      },
+      "reviewedUpstreamSource": {
+        "repository": "https://github.com/otacke/h5p-dictation",
+        "commit": "80d77b352b7f411825fee3d38002595b15784f3f",
+        "version": "1.4.3",
+        "applied": false,
+        "reason": "Pinned current source retains the same CSS-only bug; a minor upgrade does not fix it and would require separate contract/editor migration review."
+      }
+    },
+    {
+      "paths": [
+        "h5p-libs/H5P.ImageSequencing-1.1/scripts/h5p-image-sequencing.js",
+        "h5p-libs/H5P.ImageSequencing-1.1/scripts/h5p-image-sequencing-card.js"
+      ],
+      "reason": "Image Sequencing 1.1.0: align sequencing xAPI choice/response IDs and source-order correct pattern; clear rebuilt keyboard selection and Retry attempt state; implement Home/End through existing native adjacent moves; place caption text alt on the actual image. Teacher source/key, positional scorer, answered verb, Show Solution logic, audio and shared libraries are unchanged.",
+      "source": "Repository-vendored H5P.ImageSequencing 1.1.0; both original executable assets retained in the apply backup.",
+      "sourceAssetSha256": {
+        "scripts/h5p-image-sequencing.js": "1194496f69227c30d6d5f1beac79ef725689f6d3f92febd268ed3b90410ba6e3",
+        "scripts/h5p-image-sequencing-card.js": "fa4a7517579224a301928775ad97285edbf576ceaaf362121b2bfc87a894623e"
+      },
+      "installedAssetSha256": {
+        "scripts/h5p-image-sequencing.js": "3b74b76b7f4e4c6340bc131b8c6c005c8076b27466fec34c8a80eabcdc88c808",
+        "scripts/h5p-image-sequencing-card.js": "9deaeb4b7c9181cf2d79d78dba14d664a33224ec881ff671d7b963cfcd55df8a"
+      },
+      "reproduce": "python3 scripts/h5p/patches/image-sequencing-native-runtime.py --apply --backup <unused-directory>",
+      "reviewedUpstreamCandidate": {
+        "source": "https://hub-api.h5p.org/v1/content-types/H5P.ImageSequencing",
+        "version": "1.1.0",
+        "archiveSha256": "651a8d160c1362184cc159cfbd0b996d9601f61e733a7558ccc5a4cc1967bf3a",
+        "applied": false,
+        "reason": "Official Hub prepare returned the identical installed archive and no changes; all four defects remain."
+      },
+      "reviewedUpstreamSource": {
+        "repository": "https://github.com/jithin-space/h5p-ImageSequencing",
+        "commit": "d23c29b05a6f461aa86e0bec8f3ae2ac9f3166cf",
+        "applied": false,
+        "reason": "Pinned author source retains the four defects. Its unrelated initial-autofocus removal is not included."
+      }
+    },
+    {
+      "path": "h5p-libs/H5P.ImageSequencing-1.1/scripts/h5p-image-sequencing.js",
+      "reason": "Image Sequencing 1.1.0: synchronize the existing stopAudio audio-disabled CSS state with the native minimal button disabled property and aria-disabled attribute, blocking keyboard reactivation after Check. Rebuilt Solution/Retry/Resume controls, shared Audio 1.2, teacher parameters/key, scorer and emitted events are unchanged.",
+      "source": "Exact repository-vendored Image Sequencing 1.1.0 after the independently reviewed four-repair patch; original post-four executable retained in the external apply backup.",
+      "sourceAssetSha256": {
+        "scripts/h5p-image-sequencing.js": "3b74b76b7f4e4c6340bc131b8c6c005c8076b27466fec34c8a80eabcdc88c808"
+      },
+      "installedAssetSha256": {
+        "scripts/h5p-image-sequencing.js": "92490811f1d8b4218fd6ad40e5ad52b4bdd32121ad8303a59d0842b05b12a61c"
+      },
+      "previousPatchRecordSha256": "7f56fdb0a7b1b5645c1bc17a29a19ae710df1d7a939a1aa5c36c6317f6f5af88",
+      "reproduce": "python3 scripts/h5p/patches/image-sequencing-disabled-audio.py --apply --backup <unused-directory>",
+      "runtimeEvidence": "output/h5p-ai-batch16/native-chrome-third-2026-10-16/native-runtime-proof.json",
+      "solutionAudioEvidence": "output/h5p-ai-batch16/native-chrome-solution-audio-first-2026-10-16/native-runtime-proof.json"
+    },
+    {
+      "paths": [
+        "h5p-libs/H5P.ImageMultipleHotspotQuestion-1.0/image-multiple-hotspot-question.js",
+        "h5p-libs/H5P.ImageMultipleHotspotQuestion-1.0/image-multiple-hotspot-question.css",
+        "h5p-libs/H5P.ImageMultipleHotspotQuestion-1.0/h5p.svg"
+      ],
+      "reason": "Find Multiple Hotspots 1.0.1: upstream completion boolean only at target score; preserve post-completion attempt state; show native Retry according to existing runtime flag; clear all transient selected/marker/solution state on reset; show every correct solution without earning score or xAPI and ignore answering until reset; use a byte-preserved local loader SVG. Teacher key/geometry/threshold, descriptor, semantics and shared Question are unchanged.",
+      "source": "Repository-vendored ImageMultipleHotspotQuestion 1.0.1 plus one exact upstream completion line and narrowly reviewed local lifecycle repair.",
+      "sourceAssetSha256": {
+        "image-multiple-hotspot-question.js": "d107ef9196e2907b80d59621d7de1c8f2c74963fb4871f5cba97e9a25f976629",
+        "image-multiple-hotspot-question.css": "1ae28871bae38f08a328b36bf03e3e5055a1bfa0fd0e37630a29f5d1ea789ffc",
+        "h5p.svg": null
+      },
+      "installedAssetSha256": {
+        "image-multiple-hotspot-question.js": "484f7d19c11ed12d6bce5c23d7e70cd545cd29c1224553c28293ab2c34e56322",
+        "image-multiple-hotspot-question.css": "e86130d9aac3fd6a0e4e6214652d88a384b4837c5e74a3ed6663aff78922ce5f",
+        "h5p.svg": "dafbb2661ab0d3c57e6337a030afaab359ea7bc01e3a0f61afb2658c84049ef0"
+      },
+      "reproduce": "python3 scripts/h5p/patches/image-multiple-hotspots-native-runtime.py --apply --backup <unused-directory>",
+      "upstream": {
+        "archiveSha256": "c7eaeccabcffa0ebbd5af8a7efd7f1df72ec788a63a9c5c2e9fd17fa96ef24ac",
+        "authorCommit": "cdd4ff6f9e69febedfcff8374d1f3c3220e9cac8",
+        "singleImportedHunk": "this.triggerXAPIScored(this.getScore(), this.getMaxScore(), 'answered', this.maxScore === this.getScore());",
+        "unrelatedResumeScaffoldingImported": false
+      },
+      "localLoader": {
+        "source": "routes/create/h5p-core/images/h5p.svg",
+        "sameAs": "routes/create/h5p-libs/H5P.ImageHotspotQuestion-1.8/h5p.svg",
+        "sha256": "dafbb2661ab0d3c57e6337a030afaab359ea7bc01e3a0f61afb2658c84049ef0",
+        "bytes": 1261
+      },
+      "stockBrowserEvidence": "output/h5p-ai-batch17/native-chrome-first-2026-10-16/report.json"
+    },
+    {
+      "path": "h5p-libs/H5P.ThreeImage-0.5/dist/h5p-three-image.js",
+      "reason": "Virtual Tour 0.5.8: cancel the existing NavLabel 50ms mount timer when that label unmounts; stop a native NavButton click bubbling into its wrapper so one trusted activation invokes one action. No scene/camera/media/key/score/ARIA/entity behavior change.",
+      "source": "https://hub-api.h5p.org/v1/content-types/H5P.ThreeImage",
+      "archiveSha256": "f683c04750f08d5349f0bf484c5a3438e8bb382a26277570d4a01460169d8818",
+      "sourceAssetSha256": {
+        "dist/h5p-three-image.js": "302c42d0444af7fda077ddc52598b8d50c664c97d10d04eba80972955c2e6bdb"
+      },
+      "installedAssetSha256": {
+        "dist/h5p-three-image.js": "57628a1e513b63c100891e9e18cf20845aa559782d4765e625208e1228d8b222"
+      },
+      "reproduce": "python3 scripts/h5p/patches/three-image-native-runtime.py --apply --backup <unused-directory>",
+      "stockBrowserEvidence": "output/h5p-ai-batch18/native-chrome-stock-first/report.json",
+      "upstreamVersion": "0.5.8",
+      "localChanges": [
+        "NavLabel timer lifecycle",
+        "NavButton click propagation only"
+      ]
+    },
+    {
+      "path": "h5p-libs/H5P.SingleChoiceSet-1.11/scripts/single-choice-set.js",
+      "reason": "SingleChoiceSet 1.11.86: emit per-question xAPI using the existing canonical source-answer index, not its shuffled display index; clear canonical indices on native Retry. Display responses/result table/current state, native shuffle/scoring/key and all other behavior remain unchanged. Legacy completed resume snapshots do not gain an invented canonical mapping.",
+      "source": "https://hub-api.h5p.org/v1/content-types/H5P.ThreeImage",
+      "archiveSha256": "f683c04750f08d5349f0bf484c5a3438e8bb382a26277570d4a01460169d8818",
+      "sourceAssetSha256": {
+        "scripts/single-choice-set.js": "2260f2f47fb73c986ab6c56366a3bf4db383bb7c207af48a28da48e91d2e93d3"
+      },
+      "installedAssetSha256": {
+        "scripts/single-choice-set.js": "ad097014a05334e82de48d77d46786c35df615b58566c4615773b2704a6bc354"
+      },
+      "reproduce": "python3 scripts/h5p/patches/single-choice-set-canonical-xapi.py --apply --backup <unused-directory>",
+      "stockBrowserEvidence": "output/h5p-ai-batch18/player-fixture-smoke-sixth/failure-live-native-state.json",
+      "upstreamVersion": "1.11.86",
+      "localChanges": [
+        "Canonical answer index in live answered xAPI",
+        "Canonical array reset with native Retry"
+      ]
+    },
+    {
+      "path": "h5p-libs/H5P.SingleChoiceSet-1.11/scripts/single-choice-set.js",
+      "reason": "SingleChoiceSet 1.11.86: a completed earlier slide transition removes its previous slide only when that slide is still inactive, and does not move focus for a destination that is no longer current. This protects a genuinely available rapid native Retry without delaying or overriding native timers, preserving inactive-slide cleanup, canonical xAPI, scores, keys, shuffle and persisted answer state.",
+      "source": "https://hub-api.h5p.org/v1/content-types/H5P.ThreeImage",
+      "archiveSha256": "f683c04750f08d5349f0bf484c5a3438e8bb382a26277570d4a01460169d8818",
+      "sourceAssetSha256": {
+        "scripts/single-choice-set.js": "ad097014a05334e82de48d77d46786c35df615b58566c4615773b2704a6bc354"
+      },
+      "installedAssetSha256": {
+        "scripts/single-choice-set.js": "951d92dbc28294ca886e7cba134cd8a90f50d840a422d0142ad89e61c99012ef"
+      },
+      "reproduce": "python3 scripts/h5p/patches/single-choice-set-retry-transition.py --apply --backup <unused-directory>",
+      "stockBrowserEvidence": "output/h5p-ai-batch18/player-fixture-smoke-seventh/failure-live-native-state.json",
+      "upstreamVersion": "1.11.86",
+      "localChanges": [
+        "Protect a restored current slide from stale transition cleanup",
+        "Skip stale destination focus only"
+      ]
+    },
+    {
+      "path": "h5p-libs/H5P.ARScavenger-1.4/dist/h5p-ar-scavenger.js",
+      "reason": "ARScavenger 1.4.1: retain real parent marker task completion in a versioned, ordered-source-bound metadata tail appended after unchanged native child states. Restore only validated persisted booleans for native registered task children after all eager children instantiate. No completion derived from answer/score snapshots, synthetic event, camera, question key, grading or metadata changes.",
+      "source": "https://hub-api.h5p.org/v1/content-types/H5P.ARScavenger",
+      "archiveSha256": "6499764b0465e53bc8d1cf31f989698c060f765a4bb9074944c5825d8bb297a5",
+      "sourceAssetSha256": {
+        "dist/h5p-ar-scavenger.js": "2aa5f670704478d9859c5f42a1dab3b91608d1ef80700c34384d1bfacc91e23c"
+      },
+      "installedAssetSha256": {
+        "dist/h5p-ar-scavenger.js": "31f928198aee7973256a532800bd207e61c47340f6600505a0673d291fa997d1"
+      },
+      "reproduce": "python3 scripts/h5p/patches/ar-scavenger-completed-resume.py --apply --backup <unused-directory>",
+      "stockBrowserEvidence": "output/h5p-ar-preparation/native-foundation-candidate-second-a49e405c285b477fb011a23e14a5c599/report.json",
+      "upstreamVersion": "1.4.1",
+      "releaseStatus": "CREATE local patch to upstream 1.4.1; not a new Hub release",
+      "localChanges": [
+        "Versioned completion metadata tail; unchanged first N child-state entries",
+        "Validate ordered marker/child source identities and real task mask",
+        "Restore recorded completion after eager child registration"
+      ]
+    },
+    {
+      "installedAssetSha256": {
+        "iframe-embed.js": "91413b4846d54ce94333fd942ee67a2751a0a695a6df5a30e86dee04995c5b6d"
+      },
+      "installedLibrarySha256": "3020548771f412275c00866964f8574ba85572357b095ec43dc473ff49806180",
+      "localChanges": [
+        "Safe local TXT iframe scrolling only",
+        "Safe local TXT white iframe background only"
+      ],
+      "path": "h5p-libs/H5P.IFrameEmbed-1.0/iframe-embed.js",
+      "qualifications": [
+        "Path classification does not verify ownership, existence or MIME; existing application checks remain required.",
+        "Native fullscreen exit is a separate diagnostic; painted readability requires actual PNG review."
+      ],
+      "reason": "IFrameEmbed 1.0.29: only canonical safe local relative TXT source paths receive native iframe scrolling=auto and a white iframe background, permitting complete keyboard reading and an opaque text backdrop in fullscreen. Remote HTTP-prefix sources, other files, ambiguous/unsafe paths, source construction/encoding, teacher parameters, content bytes/MIME and native resizing/fullscreen behavior remain unchanged.",
+      "releaseStatus": "CREATE local patch to exact vendored upstream 1.0.29; not a new Hub release",
+      "reproduce": "python3 scripts/h5p/patches/iframe-local-txt-reading.py --apply --backup <unused-directory>",
+      "source": "Repository-vendored H5P.IFrameEmbed 1.0.29; exact installed bytes, no new upstream release claim",
+      "sourceAssetSha256": {
+        "iframe-embed.js": "4f94726b78467c4a39f85fe42d7f954c4cb9b595ebdb8d6364da530d2a816e83"
+      },
+      "sourceLibrarySha256": "7b47ccb006b99071e2c0d25c8a55be49050a86d0a4ce81742cf7fe865ded1adb",
+      "stockBrowserEvidence": "output/h5p-remaining-types-audit/txt-browser-foundation-first-a0b5042426f1475e9159bd0e6d8270f6/report.json",
+      "upstreamVersion": "1.0.29"
+    },
+    {
+      "path": "h5p-libs/TimelineJS-1.1/js/storyjs-embed.js",
+      "upstreamVersion": "1.1.1",
+      "releaseStatus": "CREATE local patch to exact vendored TimelineJS 1.1.1 (Knight Lab TimelineJS 2.36.0); not a new Hub release",
+      "reason": "Use the current timeline instance callback for the readiness retry. Browser CSP blocks JavaScript strings in timers.",
+      "localChanges": [
+        "Replace the string readiness timer with setTimeout(onloaded_check,250). Keep the existing interval, readiness guards and asset loading."
+      ],
+      "source": "Repository-vendored TimelineJS 1.1.1, with Knight Lab TimelineJS 2.36.0 provenance in the asset header",
+      "sourceAssetSha256": {
+        "js/storyjs-embed.js": "f549368b5908f0e6e327d86ccc282884d33b61fe399e082a008bd77e6a81f933"
+      },
+      "installedAssetSha256": {
+        "js/storyjs-embed.js": "75cdea1344195a89442c0ff44341ee548fbe28c9254545955c931e1deedca77c"
+      },
+      "sourceLibrarySha256": "faf669f15dd6cb4d91644e3be2215ed18f82f13d2b3efa992b67ccdaf1be4303",
+      "installedLibrarySha256": "a41d98b3ac74233d838f0aca191c4bd65ce9ad8a75e36ce7d2446964a0555a45"
     }
   ],
   "supportAssets": {

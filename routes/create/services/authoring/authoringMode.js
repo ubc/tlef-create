@@ -1,5 +1,10 @@
 // The saved conversation mode also records an instructor's current build
 // intent. Only this turn can change it; old briefs never reauthorize a build.
+const approvalBeforeConstruction = /(\b(?:create|build|draft|prepare|propose|show|present|review)\b[^.!?\n]{0,120}\b(?:plan|blueprint)\b[^.!?\n]{0,80}\b(?:approval|confirmation|review|approve|confirm)\b)\s+before\s+(?:(?:you|we)\s+)?(?:generation|generating|generate|building|build)\b/gi;
+// These complete clauses constrain ancillary assets, not construction of the
+// activity. Anchoring the object preserves negations of image-based questions,
+// shared negations of questions/activities, and every separate global stop.
+const ancillaryImageRestriction = /^(?:(?:please\s+)?(?:do not|don't)\s+(?:(?:you|we)\s+)?(?:create|generate|make|draw)\s+(?:a\s+|any\s+)?new\s+images?(?:\s+(?:or|and)\s+(?:request|require|use)\s+(?:a\s+|any\s+)?manual\s+templates?)?|(?:please\s+)?(?:do not|don't)\s+(?:request|require|use)\s+(?:a\s+|any\s+)?manual\s+templates?|(?:请)?(?:不要|不|别)(?:生成|创建|制作|绘制)(?:任何)?(?:新|新的)图片|(?:请)?(?:不需要|无需|不要|不必)(?:使用|提供|请求)?(?:手工|手动)模板)$/iu;
 export function requestedAuthoringMode(input) {
   const text = String(input || '');
   let mode = null;
@@ -7,6 +12,7 @@ export function requestedAuthoringMode(input) {
   // A correction can reject one draft and request another in the same turn.
   // Negated actions never match the positive action in their own clause.
   for (const clause of text.split(/[,.!?，。！？;；\n]|\bbut\b|但是/i)) {
+    if (ancillaryImageRestriction.test(clause.trim())) continue;
     // Withdrawing a specifically identified earlier plan/change does not
     // withdraw a separate current construction request. This narrow clause
     // check never supplies build intent by itself or ignores a global stop.
@@ -17,7 +23,9 @@ export function requestedAuthoringMode(input) {
     // or override a contradiction about generating the questions themselves.
     const questionDeferral = /\b(?:do not|don't)\s+(?:(?:you|we)\s+)?(?:create|build|generate|make|draft|prepare)\s+(?:(?:any|new|the|more)\s+|\d+\s*)?(?:questions?|quizzes|quiz)\b|(?:不要|不|别)(?:生成|出|创建|构建|制作|设计)(?:任何|新的|新|更多)?(?:\d+\s*(?:道|个)?\s*)?(?:题目|试题|题|问题|测验)/gi;
     const defersQuestions = questionDeferral.test(clause);
-    const construction = clause.replace(questionDeferral, '');
+    // Reviewing a requested plan before content generation defers generation,
+    // not the plan itself. The workflow still requires explicit approval.
+    const construction = clause.replace(questionDeferral, '').replace(approvalBeforeConstruction, '$1');
     if (/(?:\b(?:do not|don't)\s+(?:(?:you|we)\s+)?(?:create|build|generate|make|draft|prepare|propose)(?:\b|(?=\d))|\bnot yet\b|before (?:you |we )?(?:build|generat)|\b(?:only|just)\s+(?:discuss|explore|brainstorm|talk)\b|先不要|(?:不要|不|别)(?:生成|出题|创建|构建|制作|拟定|设计)|暂不|(?:只|仅|先)(?:想)?(?:讨论|聊聊|探索)|先聊)/i.test(construction)) {
       mode = 'explore';
       buildTarget = null;
@@ -40,14 +48,14 @@ export function requestedAuthoringMode(input) {
   return mode;
 }
 
-export function authoringModeForRequest(currentMode, latestRequest, explicitMode) {
-  const requested = requestedAuthoringMode(latestRequest);
-  // A deferral revokes even build mode. An explicit stage selection takes
-  // precedence over a build mention in this message.
-  return requested === 'explore' ? 'explore' : explicitMode || requested || currentMode || 'build';
+// The Conversation stage selector is the only build authority. Message text is
+// read by the agent, which can propose a build in Explore; CREATE then offers a
+// one-click switch instead of guessing intent from keywords. requestedAuthoringMode
+// remains only as a deferral signal for automatic question generation.
+export function authoringModeForRequest(currentMode, _latestRequest, explicitMode) {
+  return explicitMode || currentMode || 'build';
 }
 
-export function authorizesAgentBuild(session, latestRequest, explicitMode) {
-  if (requestedAuthoringMode(latestRequest) === 'explore' || explicitMode === 'explore') return false;
-  return session.mode !== 'explore' || requestedAuthoringMode(latestRequest) === 'build';
+export function authorizesAgentBuild(session, _latestRequest, explicitMode) {
+  return authoringModeForRequest(session?.mode, null, explicitMode) === 'build';
 }

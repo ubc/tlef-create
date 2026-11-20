@@ -13,25 +13,28 @@ const interruptedMessage = 'Generation was interrupted. Your previous questions 
 const conflictMessage = 'The learning object or its questions changed while this batch was generating. Your current questions are unchanged. Review them before starting a new attempt.';
 const failureMessage = 'This batch could not be completed. Your previous questions are unchanged. Review the failed items before starting a new attempt.';
 const abandonedMessage = 'This request was not accepted for generation and is now closed. Your questions are unchanged. You can start a new attempt.';
+const stoppedMessage = 'Generation stopped. Your saved questions are still available.';
 const published = job => ['succeeded', 'partial'].includes(job.status);
 const resultStatus = job => job.items.every(item => item.status === 'ready') ? 'succeeded' : 'partial';
-const resultMessage = job => resultStatus(job) === 'succeeded' ? 'All questions were saved successfully.' : 'Checked questions were saved. The remaining questions need attention; retry only the unfinished items.';
+const resultMessage = job => resultStatus(job) === 'succeeded' ? 'All questions were saved successfully.'
+  : `${job.skipAiReview ? 'Generated questions' : 'Checked questions'} were saved. The remaining questions need attention; retry only the unfinished items.`;
 const readyIds = job => job.items.filter(item => item.status === 'ready').map(item => item.savedQuestionId);
 const ABANDONED_REQUEST_HASH = 'abandoned-before-acceptance-v1';
 const jobError = (message, code, status = 409) => Object.assign(new Error(message), { code, status });
 const stableJson = value => JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
   ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
 
-export function questionGenerationRequestHash({ quizId, mode, questionConfigs }) {
+export function questionGenerationRequestHash({ quizId, mode, questionConfigs, skipAiReview }) {
   // Session identifiers are transport details, never part of generation intent.
   return createHash('sha256').update(stableJson({ quizId: String(quizId), mode, questionConfigs,
-    reviewPolicyVersion: QUESTION_REVIEW_POLICY_VERSION })).digest('hex');
+    reviewPolicyVersion: QUESTION_REVIEW_POLICY_VERSION, ...(skipAiReview === true && { skipAiReview: true }) })).digest('hex');
 }
 
 export function serializeQuestionJob(job) {
   return {
     jobId: String(job._id), requestId: job.requestId, quizId: String(job.quiz), sessionId: job.sessionId,
     mode: job.mode, status: job.status, abandoned: job.abandoned === true, totalQuestions: job.items.length,
+    ...(job.skipAiReview && { skipAiReview: true }),
     completedQuestions: job.items.filter(item => item.status === 'ready').length,
     reusedQuestions: job.items.filter(item => item.reused).length,
     failedQuestions: job.items.filter(item => item.status === 'failed').length,
@@ -141,6 +144,25 @@ export function createQuestionJobService({ JobModel = QuestionGenerationJob, Qui
       const job = await JobModel.findOne({ owner, sessionId });
       return job && await QuizModel.exists({ _id: job.quiz, createdBy: owner }) ? job : null;
     },
+    async stop(owner, requestId) {
+      const job = await service.get(owner, requestId);
+      if (!job) return null;
+      if (job.status !== 'running') return job;
+
+      // Both stopping and publication must win the same running-state check.
+      const stopped = await JobModel.findOneAndUpdate(
+        { _id: job._id, owner, active: true, status: 'running', leaseToken: job.leaseToken },
+        { $set: { active: false, status: 'interrupted', message: stoppedMessage } },
+        { new: true }
+      );
+      if (!stopped) return service.get(owner, requestId);
+
+      workers.get(String(job._id))?.controller.abort(jobError(stoppedMessage, 'GENERATION_INTERRUPTED'));
+      await QuizModel.updateOne({ _id: job.quiz, createdBy: owner, 'questionGenerationLease.token': job.leaseToken }, {
+        $unset: { questionGenerationLease: '' }
+      });
+      return stopped;
+    },
     async abandon({ owner, quizId, requestId }) {
       if (!mongoose.isValidObjectId(quizId) || !/^[a-zA-Z0-9-]{16,80}$/.test(requestId || '')) {
         throw jobError('A valid learning object and generation request ID are required.', 'INVALID_GENERATION_REQUEST', 400);
@@ -167,7 +189,7 @@ export function createQuestionJobService({ JobModel = QuestionGenerationJob, Qui
         return recover(winner);
       }
     },
-    async start({ owner, quizId, requestId, mode = 'append', questionConfigs, expectedQuizVersion, signal, retryFromRequestId, allowPartial = false,
+    async start({ owner, quizId, requestId, mode = 'append', questionConfigs, expectedQuizVersion, signal, retryFromRequestId, allowPartial = false, skipAiReview = false,
       assertContextActive = async () => {}, work, onSettled }) {
       if (!/^[a-zA-Z0-9-]{16,80}$/.test(requestId || '')) throw jobError('A valid generation request ID is required.', 'INVALID_GENERATION_REQUEST', 400);
       if (!['append', 'replace'].includes(mode) || !Array.isArray(questionConfigs) || questionConfigs.length < 1 || questionConfigs.length > 100) {
@@ -177,7 +199,7 @@ export function createQuestionJobService({ JobModel = QuestionGenerationJob, Qui
         throw jobError('The learning object version is invalid. Refresh before generating.', 'INVALID_GENERATION_REQUEST', 400);
       }
       if (!await QuizModel.exists({ _id: quizId, createdBy: owner })) throw jobError('Learning object not found.', 'NOT_FOUND', 404);
-      const requestHash = questionGenerationRequestHash({ quizId, mode, questionConfigs });
+      const requestHash = questionGenerationRequestHash({ quizId, mode, questionConfigs, skipAiReview });
       await initializeReceiptStorage();
       const previous = await JobModel.findOne({ owner, requestId });
       if (previous) {
@@ -194,7 +216,7 @@ export function createQuestionJobService({ JobModel = QuestionGenerationJob, Qui
       await service.list(owner, quizId);
       let job;
       try {
-        job = await JobModel.create({ owner, quiz: quizId, requestId, requestHash, mode, retryFromRequestId, allowPartial: allowPartial === true && mode === 'append',
+        job = await JobModel.create({ owner, quiz: quizId, requestId, requestHash, mode, retryFromRequestId, skipAiReview, allowPartial: allowPartial === true && mode === 'append',
           sessionId: randomUUID(), leaseToken: randomUUID(), leaseUntil: new Date(+now() + LEASE_MS), status: 'running', active: true,
           items: questionConfigs.map((_config, index) => ({ index, questionId: `question-${index + 1}`, savedQuestionId: new mongoose.Types.ObjectId(), status: 'queued' })) });
       } catch (error) {
@@ -233,10 +255,20 @@ export function createQuestionJobService({ JobModel = QuestionGenerationJob, Qui
         throw jobError('The learning object changed since the failed batch. Review the current plan before starting a new task.', 'GENERATION_SNAPSHOT_CHANGED');
       }
       job.baseQuestionIds = [...(quiz.questions || [])];
-      job.generationOffset = retryPublished ? (retrySource.publishedBaseQuestionIds || retrySource.baseQuestionIds).length : job.baseQuestionIds.length;
+      // Partial publication can leave gaps in Question.order. Append after
+      // the last visible order and keep the original offset for a retry.
+      const lastQuestion = mode === 'append' && !retrySource && job.baseQuestionIds.length
+        ? await QuestionModel.findOne({ _id: { $in: job.baseQuestionIds }, quiz: quizId, createdBy: owner }).sort({ order: -1 }).select('order').lean()
+        : null;
+      job.generationOffset = retrySource?.generationOffset ?? (retrySource?.baseQuestionIds || job.baseQuestionIds).length;
+      if (lastQuestion) job.generationOffset = Math.max(job.generationOffset, lastQuestion.order + 1);
       job.baseRevision = quiz.questionRevision || 0;
       job.baseQuizVersion = quiz.__v || 0;
-      await JobModel.updateOne({ _id: job._id, active: true, leaseToken: job.leaseToken }, { $set: { baseQuestionIds: job.baseQuestionIds, generationOffset: job.generationOffset, baseRevision: job.baseRevision, baseQuizVersion: job.baseQuizVersion } });
+      const admitted = await JobModel.updateOne({ _id: job._id, active: true, leaseToken: job.leaseToken }, { $set: { baseQuestionIds: job.baseQuestionIds, generationOffset: job.generationOffset, baseRevision: job.baseRevision, baseQuizVersion: job.baseQuizVersion } });
+      if (!admitted.matchedCount) {
+        await QuizModel.updateOne({ _id: quizId, 'questionGenerationLease.token': job.leaseToken }, { $unset: { questionGenerationLease: '' } });
+        return JobModel.findById(job._id);
+      }
 
       const abortController = new AbortController();
       const abortFromParent = () => abortController.abort(jobError(interruptedMessage, 'GENERATION_INTERRUPTED'));
@@ -295,7 +327,7 @@ export function createQuestionJobService({ JobModel = QuestionGenerationJob, Qui
             if (!updated.matchedCount) throw jobError(interruptedMessage, 'GENERATION_INTERRUPTED');
             item.status = 'ready'; item.reused = true;
           }
-          await work({ job, signal: abortController.signal, assertActive, async updateItem(index, values) {
+          const generated = await work({ job, signal: abortController.signal, assertActive, async updateItem(index, values) {
             await assertActive();
             const allowed = Object.fromEntries(Object.entries(values).filter(([key]) => ['status', 'code', 'reason', 'message', 'failure', 'phase', 'repairStrategy', 'attempts', 'startedAt', 'completedAt'].includes(key)));
             const result = await JobModel.updateOne({ _id: job._id, active: true, status: 'running', leaseToken: job.leaseToken, leaseUntil: { $gte: now() } }, {
@@ -313,6 +345,10 @@ export function createQuestionJobService({ JobModel = QuestionGenerationJob, Qui
           const persisted = await QuestionModel.countDocuments({ _id: { $in: ids }, quiz: quizId, createdBy: owner, generationJob: job._id });
           if (persisted !== ids.length) throw jobError('Generated questions could not be confirmed in storage.', 'GENERATION_INTERRUPTED');
           await assertActive();
+          if (typeof generated?.assertPublication === 'function') {
+            await generated.assertPublication({ questionIds: ids });
+            await assertActive();
+          }
           const committing = await JobModel.updateOne({ _id: job._id, active: true, status: 'running', leaseToken: job.leaseToken, leaseUntil: { $gte: now() } }, { $set: { status: 'committing', publishedBaseQuestionIds: job.baseQuestionIds.filter(id => !(retryPublished ? retrySource.questionIds.map(String) : []).includes(String(id))) } });
           if (!committing.matchedCount) throw jobError(interruptedMessage, 'GENERATION_INTERRUPTED');
           const priorBatchIds = new Set(retryPublished ? retrySource.questionIds.map(String) : []);
@@ -353,11 +389,11 @@ export function createQuestionJobService({ JobModel = QuestionGenerationJob, Qui
           }
         }
       })().catch(() => { /* Database outage: get/list recover the expired lease later. */ });
-      workers.set(String(job._id), execution);
+      workers.set(String(job._id), { execution, controller: abortController });
       void execution.finally(() => workers.delete(String(job._id)));
       return job;
     },
-    async waitForIdle() { await Promise.all([...workers.values()]); }
+    async waitForIdle() { await Promise.all([...workers.values()].map(worker => worker.execution)); }
   };
   return service;
 }

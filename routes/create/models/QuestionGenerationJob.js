@@ -37,6 +37,7 @@ const schema = new mongoose.Schema({
   allowPartial: { type: Boolean, default: false },
   sessionId: { type: String, required: true },
   mode: { type: String, enum: ['append', 'replace'], required: true },
+  skipAiReview: { type: Boolean, default: false, immutable: true },
   status: { type: String, enum: ['running', 'committing', 'succeeded', 'partial', 'failed', 'interrupted', 'conflict'], required: true },
   active: { type: Boolean, required: true },
   abandoned: { type: Boolean, default: false },

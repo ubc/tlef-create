@@ -35,7 +35,15 @@ const TEMPLATES = [
 This approach emphasizes helping students memorize and understand key concepts through flashcards, summaries, and reinforcement activities.
 
 Question Type Rules:
-- ONLY use these types: flashcard, summary, mark-the-words
+- ONLY use these types: flashcard, summary, mark-the-words, flashcards, structure-strip, cornell-notes, information-wall, impressive-presentation, kewar-code, questionnaire, timeline, chart, course-presentation, audio-recorder, virtual-tour, interactive-video, collage, image-slider, audio, iframe-embed, ar-scavenger
+- Course Presentation (course-presentation) creates 1–8 ungraded text reading slides; do not add media or assessment children. Audio Recorder (audio-recorder) creates a plain-text recording prompt with learner microphone input; do not generate a recording, transcription or pronunciation grade.
+- AR Scavenger (ar-scavenger) requires an explicitly selected saved teacher AR template. Revise only all enabled existing introduction/outro and direct marker AdvancedText reading. Preserve marker images/patterns, models/resources, geometry, native questions, teacher keys, feedback, media, settings and metadata. AI does not recognize markers or inspect images/models. Scoring remains source-native; a null authored key does not mean ungraded. Automatic planning cannot invent its template binding.
+- IFrame Embed (iframe-embed) is one complete ungraded plain-text reading, with no media template, remote source URL or answer key. CREATE creates a local TXT document from readingText (up to 6000 characters). Literal angle brackets and URL text remain inert text. Use Column, Interactive Book, Standalone or Mixed Activity, never Question Set or Course Presentation.
+- Audio (audio) is an ungraded source-grounded listening resource in Column, Interactive Book, Standalone or Mixed Activity, never Question Set. It requires an authorized speech-compatible provider, not a microphone or image. Generate a complete plain-text narration; CREATE adds its fixed spoken AI-voice disclosure before review and synthesizes only an accepted reviewed script. Do not invent audio files, answer keys, speech-recognition tasks or pronunciation scores.
+- Virtual Tour (virtual-tour) requires an explicitly selected saved teacher tour template. Generate only scene descriptions and existing AdvancedText reading; preserve all scenes, media, navigation, protected child questions/keys/feedback and complete metadata. It is an ungraded root activity. Automatic planning cannot invent a template binding.
+- Collage (collage) and Image Slider (image-slider) require explicitly selected teacher-owned templates with useful existing alternative or hover descriptions. Refine those descriptions only; do not infer images, invent empty hover text, change layouts/media/metadata, or create scored questions. Automatic planning cannot invent a template binding.
+- Interactive Video (interactive-video) requires an explicitly selected saved teacher video template. Revise only existing Text reading bodies; preserve the video, timing, all existing interactions, questions, keys, feedback, navigation, submission settings and complete metadata. Native grading depends on the saved source and its submit screen. Automatic planning cannot invent a template binding or a score.
+- Use flashcards for a text-only typed-answer card activity when the delivery format allows it; flashcard is the existing reveal-card format
 - Flashcards should be the MAJORITY (approximately 60-70%)
 - Summaries should be a MINORITY (approximately 15-20%)
 - Mark-the-words for key term identification (approximately 15-20%)
@@ -47,7 +55,7 @@ Design Guidelines:
 - Mark-the-words to help students identify important terms in context
 - If one learning objective covers multiple concepts, distribute cards so different concepts can be reinforced instead of repeating the same fact pattern`,
     questionTypeRules: {
-      allowedTypes: ['flashcard', 'summary', 'mark-the-words'],
+      allowedTypes: ['flashcard', 'summary', 'mark-the-words', 'flashcards', 'structure-strip', 'cornell-notes', 'information-wall', 'impressive-presentation', 'kewar-code', 'questionnaire', 'timeline', 'chart', 'course-presentation', 'audio-recorder', 'virtual-tour', 'interactive-video', 'collage', 'image-slider', 'audio', 'iframe-embed', 'ar-scavenger'],
       distribution: new Map([['flashcard', 0.65], ['summary', 0.17], ['mark-the-words', 0.18]]),
       maxPerLO: new Map([['summary', 1]])
     },
@@ -62,7 +70,10 @@ Design Guidelines:
 This approach emphasizes evaluating student comprehension through varied assessment question types.
 
 Question Type Rules:
-- ONLY use these types: multiple-choice, true-false, single-choice-set, essay
+- ONLY use these types: multiple-choice, true-false, single-choice-set, essay, advanced-blanks, speak-the-words, speak-the-words-set, h5p-summary, multimedia-choice, audio-dictation
+- Multimedia Choice requires an explicitly selected instructor-owned immutable image template; revise its question wording only, preserving the teacher visual target and correct flags. Automatic planning cannot invent a media-template binding
+- Advanced-blanks provides text-only typed answers when the delivery format allows it
+- Speak-the-words and speak-the-words-set provide text-authored spoken-response tasks when the delivery format allows them; learner playback requires browser speech recognition and microphone access
 - Multiple-choice should be the MAJORITY (approximately 40-50%)
 - True/false for quick checks (approximately 20-25%)
 - Single-choice-set for rapid-fire assessment (approximately 20-25%)
@@ -78,7 +89,7 @@ Design Guidelines:
 - Mix question types within each learning objective for variety
 - If a learning objective contains several assessable parts, allocate questions so different parts can be assessed instead of repeating the same broad prompt`,
     questionTypeRules: {
-      allowedTypes: ['multiple-choice', 'true-false', 'single-choice-set', 'essay'],
+      allowedTypes: ['multiple-choice', 'true-false', 'single-choice-set', 'essay', 'advanced-blanks', 'speak-the-words', 'speak-the-words-set', 'h5p-summary', 'multimedia-choice', 'audio-dictation'],
       distribution: new Map([['multiple-choice', 0.45], ['true-false', 0.24], ['single-choice-set', 0.23], ['essay', 0.08]]),
       maxPerLO: new Map([['essay', 1]])
     },
@@ -93,7 +104,9 @@ Design Guidelines:
 This approach emphasizes creating engaging, game-like experiences through interactive question types.
 
 Question Type Rules:
-- Use DIVERSE types: matching, ordering, cloze, discussion, crossword, sort-paragraphs, mark-the-words
+- Use DIVERSE types: matching, ordering, cloze, discussion, crossword, sort-paragraphs, mark-the-words, find-the-words, personality-quiz, advent-calendar, game-map, image-sequencing
+- Find Multiple Hotspots requires an explicitly selected saved teacher image-and-region template. Revise only its existing task instructions; preserve the visual target, all regions/key, completion threshold, names, feedback, settings and full metadata. Automatic planning cannot invent a template binding.
+- Image Sequencing requires an explicitly selected saved teacher image template. Revise task wording only; preserve the visual target, source order/key, captions, audio and settings. Automatic planning cannot invent a template binding
 - DO NOT use: multiple-choice, true-false, flashcard, summary, essay
 - Create a VARIED distribution - avoid having all questions of the same type
 - Each learning objective should have AT LEAST 2 different question types
@@ -104,13 +117,14 @@ Design Guidelines:
 - Cloze for fill-in-the-blank and context understanding
 - Discussion for critical thinking and analysis
 - Crossword for vocabulary and term reinforcement
+- Find-the-words for finding letter-only course vocabulary in a word-search grid
 - Sort-paragraphs for logical sequencing of ideas
 - Mark-the-words for identifying key terms in context
 - Aim for visual variety and engagement
 - Distribute question types so no single type dominates
 - If one learning objective is broad, use the diversity of question types to cover different slices of that objective rather than repeating the same challenge`,
     questionTypeRules: {
-      allowedTypes: ['matching', 'ordering', 'cloze', 'discussion', 'crossword', 'sort-paragraphs', 'mark-the-words'],
+      allowedTypes: ['matching', 'ordering', 'cloze', 'discussion', 'crossword', 'sort-paragraphs', 'mark-the-words', 'find-the-words', 'personality-quiz', 'advent-calendar', 'game-map', 'arithmetic-quiz', 'drag-and-drop', 'image-sequencing', 'find-multiple-hotspots'],
       distribution: new Map([
         ['matching', 0.20],
         ['ordering', 0.15],

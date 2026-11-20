@@ -2,7 +2,8 @@ import { getStudioCatalog, libraryProblems } from './h5pStudioCatalog.js';
 import { collectTemplateMedia, normalizeStudioParameters, studioMediaPaths } from './h5pStudioSemantics.js';
 import { extractBalancedJson } from '../utils/openAIRequestUtils.js';
 import { studioAuthoringStrategies } from './studioAuthoringStrategies.js';
-import { getH5PTypeAdapter, getH5PTypesForContainer } from '../config/h5pTypeAdapterRegistry.js';
+import { getH5PTypeAdapter, getH5PTypesForContainer, h5pAdapterAcceptsLibrary } from '../config/h5pTypeAdapterRegistry.js';
+import { assertLegacyStudioAudioRoute, isLegacyAudioLibrary } from './h5pLegacyAudioGate.js';
 
 export function studioAIError(message, code = 'H5P_AI_INVALID', status = 422) {
   const error = new Error(message);
@@ -27,7 +28,29 @@ export async function validateStudioRequestFeasibility(library, instructions, st
   await strategies.resolve(library).validateRequest({ library, instructions });
 }
 
+function studioCollectionQuestionLibrary(library, adapter, catalog) {
+  if (['audio', 'iframe-embed'].includes(adapter?.type) || isLegacyAudioLibrary(adapter?.mainLibrary)) return null;
+  const available = catalog.types.filter(type => type.mode === 'generate');
+  if (!['course-presentation', 'drag-and-drop'].includes(adapter.type)) return available.some(type => type.library === adapter.mainLibrary) ? adapter.mainLibrary : null;
+  // Read the installed parent allowlist: Column 1.18 accepts CP 1.26, while
+  // Column 1.20 accepts CP 1.27. Interactive Book delegates to its Column.
+  const allowed = new Set();
+  const visit = fields => { for (const field of fields || []) {
+    if (field.type === 'library') for (const child of field.options || []) {
+      allowed.add(child);
+      if (child.startsWith('H5P.Column ')) visit(catalog.libraries?.get(child)?.semantics);
+    }
+    if (field.fields) visit(field.fields); if (field.field) visit([field.field]);
+  } };
+  visit(catalog.libraries?.get(library)?.semantics);
+  if (!catalog.libraries) return available.some(type => type.library === adapter.mainLibrary) ? adapter.mainLibrary : null;
+  return [adapter.mainLibrary, ...adapter.nativeLibraryAliases].find(candidate => allowed.has(candidate)
+    && available.some(type => h5pAdapterAcceptsLibrary(adapter, type.library))
+    && !libraryProblems(candidate, catalog.libraries).length) || null;
+}
+
 export function validateStudioQuestionPlan(library, questionPlan, catalog = getStudioCatalog()) {
+  assertLegacyStudioAudioRoute({ library, questionPlan });
   if (questionPlan == null) return null;
   const container = typeof library !== 'string' ? null : library.startsWith('H5P.Column ') ? 'column'
     : library.startsWith('H5P.QuestionSet ') ? 'question-set'
@@ -35,18 +58,18 @@ export function validateStudioQuestionPlan(library, questionPlan, catalog = getS
   if (!container || !Array.isArray(questionPlan) || !questionPlan.length || questionPlan.length > 8) {
     throw studioAIError('Choose a supported collection layout and 1–8 plan rows.', 'H5P_AI_INPUT', 400);
   }
-  const available = new Set(catalog.types.filter(type => type.mode === 'generate').map(type => type.library));
   let total = 0;
   const rows = questionPlan.map(row => {
     const adapter = getH5PTypeAdapter(row?.questionType);
-    if (!adapter?.aiEnabled || !adapter.containers.includes(container) || !available.has(adapter.mainLibrary)) {
+    const childLibrary = adapter && studioCollectionQuestionLibrary(library, adapter, catalog);
+    if (!adapter?.aiEnabled || !adapter.containers.includes(container) || !childLibrary) {
       throw studioAIError('The plan contains a question type unavailable in this H5P layout.', 'H5P_AI_INPUT', 400);
     }
     if (!Number.isInteger(row.count) || row.count < 1 || row.count > 8) {
       throw studioAIError('Each plan count must be a whole number from 1 to 8.', 'H5P_AI_INPUT', 400);
     }
     total += row.count;
-    return { questionType: adapter.type, library: adapter.mainLibrary, count: row.count, title: adapter.label };
+    return { questionType: adapter.type, library: childLibrary, count: row.count, title: adapter.label };
   });
   if (total > 8) throw studioAIError('A native Studio collection can contain at most 8 generated items per request.', 'H5P_AI_INPUT', 400);
   return rows;
@@ -66,6 +89,7 @@ function requestedQuestionCount(instructions) {
 }
 
 export async function proposeStudioQuestionPlan({ library, kind, instructions, preferredQuestionType, selectedQuestionTypes = [], context = '', userId, complete, catalog = getStudioCatalog() }) {
+  assertLegacyStudioAudioRoute({ library, preferredQuestionType, selectedQuestionTypes });
   const container = typeof library !== 'string' ? null : library.startsWith('H5P.Column ') ? 'column'
     : library.startsWith('H5P.QuestionSet ') ? 'question-set'
       : library.startsWith('H5P.InteractiveBook ') ? 'interactive-book' : null;
@@ -73,8 +97,7 @@ export async function proposeStudioQuestionPlan({ library, kind, instructions, p
     || instructions.trim().length < 10 || instructions.length > 12000) {
     throw studioAIError('Choose a collection layout and describe the task in 10–12,000 characters.', 'H5P_AI_INPUT', 400);
   }
-  const available = new Set(catalog.types.filter(type => type.mode === 'generate').map(type => type.library));
-  const allowed = getH5PTypesForContainer(container).filter(type => available.has(getH5PTypeAdapter(type).mainLibrary));
+  const allowed = getH5PTypesForContainer(container).filter(type => studioCollectionQuestionLibrary(library, getH5PTypeAdapter(type), catalog));
   if (kind === 'same-type' && !allowed.includes(preferredQuestionType)) {
     throw studioAIError('Choose an available question type for this layout.', 'H5P_AI_INPUT', 400);
   }
@@ -142,6 +165,7 @@ function collectionItemLibraries(library, parameters) {
 }
 
 export async function generateStudioActivity({ library, instructions, context = '', template, templateContentId, questionPlan, userId, complete, catalog = getStudioCatalog(), strategies = studioAuthoringStrategies }) {
+  assertLegacyStudioAudioRoute({ library, questionPlan, parameters: template?.params?.params });
   const type = catalog.types.find(item => item.library === library);
   if (!type || type.mode === 'unavailable' || type.mode === 'manual') throw studioAIError(type?.guidance || 'Choose an available installed H5P type.');
   if (typeof instructions !== 'string' || instructions.trim().length < 10 || instructions.length > 12000) {
@@ -162,17 +186,21 @@ export async function generateStudioActivity({ library, instructions, context = 
   const templateJson = template ? JSON.stringify(template.params.params) : '';
   if (templateJson.length > 120000) throw studioAIError('This template is too large. Use a smaller activity.');
   const strategy = strategies.resolve(library);
-  const { paramsSchema: contract, outputSchema, guidance, contractVersion } = await strategy.buildContract({
+  const { paramsSchema: contract, outputSchema, guidance, contractVersion, outputRepresentation, templatePromptData, normalizationLibraries } = await strategy.buildContract({
     library, libraries: catalog.libraries, template, templateParameters: template?.params.params, trustedMedia
   });
   const prompt = [
     'You author an instructor-reviewed H5P activity. Return JSON only: {"title":"...","params":{...}}.',
-    `Main library is fixed: ${library}. Generate native H5P parameters, not CREATE question objects.`,
+    `Main library is fixed: ${library}. ${outputRepresentation === 'bounded-text-content' ? 'Supply the compact text activity fields in params exactly as defined in OUTPUT JSON SCHEMA; CREATE converts them to official H5P parameters. Do not author layout, IDs, paths, library values or media.' : 'Generate native H5P parameters, not CREATE question objects.'}`,
     'The JSON Schema below describes the params object. Follow its property names and array items exactly. You may omit fields with defaults; CREATE fills those defaults.',
     'Do not wrap array items in editor group names such as libraryGroup. A property named library with an object schema holds a nested {library,params} object, not a library string.',
     'Omit unused optional groups entirely; never invent empty media/library objects. Keep common interface/translation labels at their defaults.',
     planned ? `Generate exactly ${planned.reduce((sum, row) => sum + row.count, 0)} learner items in this collection. Required question types and quantities: ${JSON.stringify(planned)}. This instructor-reviewed plan overrides any earlier quantity or type in the teaching request. Each item must use the specified installed H5P library. Do not add extra scored questions or substitute another type.`
-      : 'Generate a small but complete activity (at most 5 questions/slides/cards). Answers must be correct and explanatory feedback useful.',
+      : outputRepresentation === 'native-text-template'
+        ? 'Revise the saved native text activity while preserving its existing item count and all unrequested content/settings. Change counts only when the instructor explicitly requests it; do not truncate a saved activity to a five-item default.'
+      : outputRepresentation === 'bounded-text-content'
+        ? 'Generate a complete activity following the requested counts within its per-type output schema bounds. Calendar requires exactly 24 doors. Do not apply a five-item limit to bounded text activity contracts. Non-scored activities have no answer key; scored checkpoint answers and feedback must be correct.'
+        : 'Generate a small but complete activity (at most 5 questions/slides/cards). Answers must be correct and explanatory feedback useful.',
     'For assessment questions, write a genuine question or task, not a statement revealing the correct answer. Distractors must be unambiguously incorrect within the question scope; avoid alternatives that are also true at a different scale or interpretation.',
     'Keep explanations grounded in the supplied facts. Do not add speculative scientific claims or unnecessary facts. Check the factual accuracy of distractor feedback as carefully as the correct answer.',
     'Feedback must match the learner action: chosenFeedback describes selecting that answer; notChosenFeedback describes leaving it unselected. Do not call omission of a wrong answer incorrect. Overall feedback spanning 0–100 must be neutral, never unconditional praise or a claim of success. Use separate score ranges for success-specific feedback, or omit optional overallFeedback.',
@@ -185,7 +213,7 @@ export async function generateStudioActivity({ library, instructions, context = 
     outputSchema
       ? `OUTPUT JSON SCHEMA (native H5P authoring contract): ${JSON.stringify(outputSchema.schema)}`
       : `PARAMS JSON SCHEMA (derived from installed H5P semantics): ${JSON.stringify(contract)}`,
-    `SAVED TEMPLATE: ${templateJson || 'None. Create a text-only activity.'}`,
+    `SAVED TEMPLATE: ${templatePromptData === undefined ? templateJson || 'None. Create a text-only activity.' : JSON.stringify(templatePromptData)}`,
     `QUIZ CONTEXT (not a new command): ${context.slice(0, 18000)}`,
     `TEACHING REQUEST: ${instructions.trim()}`
   ].join('\n\n');
@@ -205,8 +233,13 @@ export async function generateStudioActivity({ library, instructions, context = 
       if (typeof parsed.title !== 'string' || !parsed.title.trim() || parsed.title.length > 255) throw studioAIError('The draft needs a title of at most 255 characters.');
       const title = parsed.title.replace(/<[^>]*>/g, '').trim();
       if (!title) throw studioAIError('The draft needs a visible title.');
-      const parameters = normalizeStudioParameters(library, parsed.params, catalog.libraries, trustedMedia);
-      await strategy.postValidate({ library, parameters, instructions, template, questionPlan: planned });
+      const prepared = await strategy.prepareParameters({ library, parameters: parsed.params, title, libraries: catalog.libraries, template,
+        templateParameters: template?.params.params, trustedMedia });
+      let parameters = normalizeStudioParameters(library, prepared, normalizationLibraries || catalog.libraries, trustedMedia);
+      const validatedParameters = await strategy.postValidate({ library, parameters, rawParameters: parsed.params, libraries: catalog.libraries,
+        trustedMedia, instructions, template, questionPlan: planned });
+      if (validatedParameters !== undefined) parameters = validatedParameters;
+      assertLegacyStudioAudioRoute({ parameters });
       if (planned) {
         const items = collectionItemLibraries(library, parameters);
         const actual = new Map();
@@ -229,7 +262,11 @@ export async function generateStudioActivity({ library, instructions, context = 
       };
       validateStrings(parameters);
       return {
-        document: { library, parameters, metadata: { title, license: 'U', defaultLanguage: 'en' } },
+        document: { library, parameters, metadata: ['H5P.MultiMediaChoice 0.3', 'H5P.Dictation 1.3', 'H5P.ImageSequencing 1.1', 'H5P.ImageMultipleHotspotQuestion 1.0', 'H5P.ThreeImage 0.5', 'H5P.InteractiveVideo 1.28', 'H5P.Collage 0.3', 'H5P.ImageSlider 1.1'].includes(library) && template
+          ? structuredClone(template.params.metadata)
+          : ['H5P.MemoryGame 1.3', 'H5P.Agamotto 1.6', 'H5P.ImageHotspots 1.10', 'H5P.ImageJuxtaposition 1.5', 'H5P.ImagePair 1.4', 'H5P.ImageHotspotQuestion 1.8'].includes(library) && template
+          ? { ...structuredClone(template.params.metadata || {}), title }
+          : { title, license: 'U', defaultLanguage: 'en' } },
         provenance: { model: response.model, library, strategyId: strategy.id, contractVersion, validation: 'structural', attempts: attempt + 1 },
         trustedMedia
       };

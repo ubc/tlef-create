@@ -7,7 +7,11 @@ import { createQuestionJobService, questionGenerationRequestHash, safeQuestionJo
 import Question from '../../models/Question.js';
 import RejectedQuestionDraft from '../../models/RejectedQuestionDraft.js';
 import llmService from '../../services/llmService.js';
+import { normalizeAudioNarrationDraft, AUDIO_NARRATION_TEXT_REVIEW_POLICY_VERSION,
+  AUDIO_NARRATION_LEARNING_SUPPORT_GUIDANCE } from '../../services/audioNarrationContracts.js';
 
+// Review rules are sent as cacheable instructions; per-item data as prompt.
+const sent = ({ instructions = '', prompt = '' }) => `${instructions}\n\n${prompt}`;
 const passed = { contentIsValid: true, answerIsCorrect: true, rubricIsAppropriate: true,
   feedbackIsConsistent: true, followsInstructorRequest: true, evidenceIsSufficient: true, issues: [], calculations: [] };
 const completion = verdict => jest.fn().mockResolvedValue({ content: JSON.stringify(verdict), model: 'test-model' });
@@ -30,6 +34,17 @@ const essay = { questionText: 'Explain two ways cities could conserve water.', t
 
 afterEach(() => jest.restoreAllMocks());
 describe('semantic checks across answer formats', () => {
+  test.each(['find-the-words', 'H5P.FindTheWords 1.4'])('%s review knows the official runtime creates the grid without weakening the answer check', async questionType => {
+    const model = completion(passed);
+    await reviewQuestionSemantics({ questionText: 'Find the photosynthesis terms.', content: { wordList: ['sunlight', 'glucose'] } }, { questionType, complete: model });
+    const prompt = sent(model.mock.calls[0][0]);
+    expect(prompt).toContain('APPLICATION-OWNED RUNTIME CONTRACT');
+    expect(prompt).toContain('absence of a static grid is required');
+    expect(prompt).toContain('Reject an authored grid');
+    expect(prompt).toContain('explicit instructor request for a fixed grid');
+    const rejected = completion({ ...passed, answerIsCorrect: false, issues: ['Wrong course vocabulary.'] });
+    await expect(reviewQuestionSemantics({ questionText: 'Find the terms.', content: { wordList: ['wrong'] } }, { questionType, complete: rejected })).rejects.toMatchObject({ code: 'QUESTION_QUALITY_REVIEW', qualityFailureReason: 'ANSWER_INVALID' });
+  });
   test.each(drafts)('%s sends the complete saved key/content to an independent check and refuses a wrong answer', async (questionType, draft) => {
     const model = completion({ ...passed, answerIsCorrect: false, issues: ['The saved answer contradicts the stated water process.'] });
     let failure;
@@ -39,9 +54,9 @@ describe('semantic checks across answer formats', () => {
       rejectedDraft: { contentSummary: expect.stringContaining(JSON.stringify(draft.content)) } });
     expect(failure.repairDraft).toBeUndefined();
     expect(model).toHaveBeenCalledTimes(1);
-    expect(model.mock.calls[0][0].prompt).toContain(JSON.stringify(draft));
-    expect(model.mock.calls[0][0].prompt).toContain('Solve answer-bearing tasks');
-    expect(model.mock.calls[0][0].prompt).toContain('Condensation changes gas to liquid; evaporation');
+    expect(sent(model.mock.calls[0][0])).toContain(JSON.stringify(draft));
+    expect(sent(model.mock.calls[0][0])).toContain('Solve answer-bearing tasks');
+    expect(sent(model.mock.calls[0][0])).toContain('Condensation changes gas to liquid; evaporation');
     expect(draft.correctAnswer).toEqual(drafts.find(item => item[0] === questionType)[1].correctAnswer);
   });
 
@@ -51,9 +66,9 @@ describe('semantic checks across answer formats', () => {
     expect(checked).toMatchObject({ ...essay, qualityReview: 'ai-semantic-reviewed', reviewSummary: {
       kind: 'semantic', policyVersion: QUESTION_REVIEW_POLICY_VERSION, arithmeticChecks: 0, mediaInspection: 'not-performed'
     } });
-    expect(model.mock.calls[0][0].prompt).toContain('sample answer is an example, not the only acceptable learner response');
-    expect(model.mock.calls[0][0].prompt).toContain(JSON.stringify(essay.keywords));
-    expect(model.mock.calls[0][0].prompt).toContain(essay.sampleAnswer);
+    expect(sent(model.mock.calls[0][0])).toContain('sample answer is an example, not the only acceptable learner response');
+    expect(sent(model.mock.calls[0][0])).toContain(JSON.stringify(essay.keywords));
+    expect(sent(model.mock.calls[0][0])).toContain(essay.sampleAnswer);
   });
 
   test('a rubric mismatch gets a bounded rubric redraft and the same independent check', async () => {
@@ -78,9 +93,9 @@ describe('semantic checks across answer formats', () => {
     await expect(reviewQuestionSemantics(essay, { questionType: 'essay', instructorContext: 'Audience: beginning learners. Exclude desalination.',
       instructorRequest: 'Use only the supplied source.', relevantContent: [{ content: 'The source discusses repairing leaks only.' }], complete: model }))
       .rejects.toMatchObject({ code: 'QUESTION_QUALITY_REVIEW', qualityFailureReason: reason, repairKind: reason === 'EVIDENCE_INSUFFICIENT' ? 'none' : 'redraft' });
-    expect(model.mock.calls[0][0].prompt).toContain('Exclude desalination.');
-    expect(model.mock.calls[0][0].prompt).toContain('Use only the supplied source.');
-    expect(model.mock.calls[0][0].prompt).toContain('source-dependent assertions must follow from the supplied excerpts');
+    expect(sent(model.mock.calls[0][0])).toContain('Exclude desalination.');
+    expect(sent(model.mock.calls[0][0])).toContain('Use only the supplied source.');
+    expect(sent(model.mock.calls[0][0])).toContain('source-dependent assertions must follow from the supplied excerpts');
   });
 
   test('non-MC feedback failure uses a full redraft rather than the MC-only repair transport', async () => {
@@ -144,7 +159,7 @@ describe('semantic checks across answer formats', () => {
     const moving = { questionText: 'A moving vehicle has zero net force at one instant.', correctAnswer: 'It remains at rest or uniform motion.', explanation: 'Zero force implies a persistent state.' };
     const model = completion({ ...passed, answerIsCorrect: false, issues: ['The instantaneous condition does not imply an interval, and moving is already specified.'] });
     await expect(reviewQuestionSemantics(moving, { questionType: 'guess-the-answer', complete: model })).rejects.toMatchObject({ qualityFailureReason: 'ANSWER_INVALID' });
-    expect(model.mock.calls[0][0].prompt).toContain(QUESTION_TIME_SCOPE_REVIEW_INSTRUCTION);
+    expect(sent(model.mock.calls[0][0])).toContain(QUESTION_TIME_SCOPE_REVIEW_INSTRUCTION);
   });
 
   test('whole-activity review checks collection quantity and coverage instead of applying single-question exemptions', async () => {
@@ -152,7 +167,7 @@ describe('semantic checks across answer formats', () => {
     await expect(reviewQuestionSemantics({ questionText: 'Water changes', content: { cards: Array.from({ length: 5 }, (_, index) => ({ text: `Card ${index + 1}` })) } },
       { questionType: 'H5P.Flashcards 1.7', scope: 'activity', instructorRequest: 'Create six cards, including condensation.', complete: model }))
       .rejects.toMatchObject({ qualityFailureReason: 'INSTRUCTION_MISMATCH' });
-    const prompt = model.mock.calls[0][0].prompt;
+    const prompt = sent(model.mock.calls[0][0]);
     expect(prompt).toContain('ENTIRE existing activity document');
     expect(prompt).toContain('Check all requested quantities, distribution');
     expect(prompt).not.toContain('do not reject one question for not containing the other batch items');
@@ -163,7 +178,7 @@ describe('semantic checks across answer formats', () => {
     await expect(reviewQuestionSemantics({ questionText: 'Transcribe the recording.', content: { audio: { path: 'saved-audio.wav' } }, correctAnswer: 'A transcript.' },
       { questionType: 'dictation', complete: model })).rejects.toMatchObject({ qualityFailureReason: 'EVIDENCE_INSUFFICIENT',
       rejectedDraft: { reviewSummary: { mediaInspection: 'not-performed' } } });
-    expect(model.mock.calls[0][0].prompt).toContain('cannot listen to audio, inspect image pixels, watch videos');
+    expect(sent(model.mock.calls[0][0])).toContain('cannot listen to audio, inspect image pixels, watch videos');
   });
 
   test.each([{}, { ...passed, calculations: null }, { ...passed, answerIsCorrect: 'yes' }, { ...passed, correctAnswer: 'A changed key' }])(
@@ -228,7 +243,7 @@ describe('review policy and persistence contract', () => {
     expect(checked.qualityReview).toBe('ai-feedback-reviewed');
     expect(checked.reviewSummary.kind).toBe('feedback');
     expect(checked.content.options[0].notChosenFeedback).toContain('correct option was not selected');
-    expect(model.mock.calls[0][0].prompt).toContain(QUESTION_TIME_SCOPE_REVIEW_INSTRUCTION);
+    expect(sent(model.mock.calls[0][0])).toContain(QUESTION_TIME_SCOPE_REVIEW_INSTRUCTION);
   });
 
   test.each(['source-only facts', 'media without a text description'])('MC refuses %s without a paid feedback repair', async scenario => {
@@ -245,9 +260,9 @@ describe('review policy and persistence contract', () => {
       .rejects.toMatchObject({ qualityFailureReason: 'EVIDENCE_INSUFFICIENT', repairKind: 'none',
         rejectedDraft: { reviewSummary: { checks: { evidenceIsSufficient: false }, mediaInspection: 'not-performed' } } });
     expect(generate).toHaveBeenCalledTimes(1);
-    expect(model.mock.calls[0][0].prompt).toContain('course-figure.png');
-    expect(model.mock.calls[0][0].prompt).toContain('source-only request cannot invent facts or measurements');
-    expect(model.mock.calls[0][0].prompt).toContain('cannot listen to audio, inspect image pixels, watch videos');
+    expect(sent(model.mock.calls[0][0])).toContain('course-figure.png');
+    expect(sent(model.mock.calls[0][0])).toContain('source-only request cannot invent facts or measurements');
+    expect(sent(model.mock.calls[0][0])).toContain('cannot listen to audio, inspect image pixels, watch videos');
   });
 
   test('Question and rejected-draft schemas retain bounded review summaries and reject unsupported quality tags', async () => {
@@ -273,6 +288,26 @@ describe('review policy and persistence contract', () => {
     const oldHash = createHash('sha256').update(stableJson(input)).digest('hex');
     expect(questionGenerationRequestHash(input)).not.toBe(oldHash);
     expect(questionGenerationRequestHash(input)).toBe(questionGenerationRequestHash(structuredClone(input)));
+    expect(questionGenerationRequestHash({ ...input, skipAiReview: false })).toBe(questionGenerationRequestHash(input));
+    expect(questionGenerationRequestHash({ ...input, skipAiReview: true })).not.toBe(questionGenerationRequestHash(input));
+  });
+
+  test.each(['generateQuestion', 'generateQuestionStreaming'])('%s skips the AI call while still validating the word list', async method => {
+    const goodDraft = { questionText: 'Find the words.', content: { wordList: ['force', 'motion'] }, explanation: 'These are physics terms.' };
+    const badDraft = { ...goodDraft, content: { wordList: ['two words'] } };
+    const responses = [goodDraft, badDraft].map(draft => ({ content: JSON.stringify(draft) }));
+    const stream = jest.spyOn(llmService, 'streamCompletion');
+    if (method === 'generateQuestionStreaming') stream.mockResolvedValueOnce(responses[0]).mockResolvedValueOnce(responses[1]);
+    else jest.spyOn(llmService, 'createLLMForConfig').mockReturnValue({ sendMessage: jest.fn()
+      .mockResolvedValueOnce(responses[0]).mockResolvedValueOnce(responses[1]) });
+    const request = { questionType: 'find-the-words', customPrompt: 'Practice physics vocabulary.', skipAiReview: true,
+      llmConfig: { provider: 'ollama', model: 'isolated-test' } };
+
+    const generated = await llmService[method](request);
+    expect(generated.questionData.generationMetadata.qualityReview).toBe('ai-review-skipped');
+    expect(generated.questionData.generationMetadata.reviewSummary).toBeUndefined();
+    await expect(llmService[method](request)).rejects.toMatchObject({ code: 'QUESTION_INVALID_RESPONSE' });
+    expect(stream).toHaveBeenCalledTimes(method === 'generateQuestionStreaming' ? 2 : 0);
   });
 
   test('a ready candidate from an older review policy is refused before retry work or publication starts', async () => {
@@ -324,5 +359,167 @@ describe('review policy and persistence contract', () => {
       .rejects.toMatchObject({ code: 'QUESTION_QUALITY_REVIEW', qualityFailureReason: 'ANSWER_INVALID' });
     expect(model).toHaveBeenCalledTimes(method === 'generateQuestionStreaming' ? 2 : 1);
     if (sendMessage) expect(sendMessage).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('server-owned learning-goal roles preserve content, teacher actions and all vetoes', () => {
+  const goal = { id: 'resource-goal', text: 'State the scheduled order and identify the meaning of each readiness marker.' };
+  const body = 'The checks occur at sunrise, noon and sunset, in that order. Faren means ready; vesten means wait; lumet means stop.';
+  const resource = { questionText: 'Read the observation guide.', correctAnswer: null,
+    content: { slides: [{ title: 'Schedule and readiness', text: body }] }, explanation: 'Teacher notes are separate from the reading.' };
+  const response = { questionText: 'Record an ungraded explanation of the check order and every readiness marker.', correctAnswer: null,
+    content: { recordingPrompt: 'Explain the sunrise, noon, sunset order and faren, vesten and lumet meanings.' }, explanation: 'No automatic transcription or grade.' };
+  const opts = (questionType, complete, extra = {}) => ({ questionType, complete, requiredLearningGoals: [goal],
+    relevantContent: [{ content: body }], instructorRequest: 'Support this goal for beginners using only the supplied evidence.', ...extra });
+  const verdict = { ...passed, goalCoverage: [{ id: goal.id, isCovered: true }] };
+
+  test.each(['course-presentation', 'iframe-embed', 'H5P.IFrameEmbed 1.0', 'information-wall', 'impressive-presentation', 'advent-calendar'])('%s teaches the full goal without inventing scored learner inputs', async questionType => {
+    const model = completion(verdict), draft = structuredClone(resource);
+    if (questionType.includes('IFrame') || questionType === 'iframe-embed') draft.content = { readingText: body };
+    if (questionType === 'information-wall') draft.content = { properties: ['Schedule', 'Readiness'], panels: [{ title: 'Checks', entries: [body, body] }] };
+    if (questionType === 'advent-calendar') draft.content = { doors: Array.from({ length: 24 }, (_, index) => ({ title: `Step ${index + 1}`, text: body })) };
+    const original = structuredClone(draft), result = await reviewQuestionSemantics(draft, opts(questionType, model));
+    const prompt = sent(model.mock.calls[0][0]);
+    expect(prompt).toContain('APPLICATION-OWNED LEARNING-GOAL ROLE: instructional support');
+    expect(prompt).toContain('by themselves they do not request a new learner-answer field');
+    expect(prompt).not.toContain('Every goal must be assessed by this item itself: find a learner action and saved answer/rubric');
+    expect(prompt).toContain(JSON.stringify(draft)); expect(prompt).toContain(JSON.stringify([goal]));
+    expect(result.content).toEqual(original.content); expect(result.correctAnswer).toBeNull();
+    expect(result.reviewSummary).toMatchObject({ goalCoverageMode: 'instructional-support', goalCoverage: verdict.goalCoverage });
+    expect(model).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(['questionnaire', 'structure-strip', 'cornell-notes', 'personality-quiz', 'audio-recorder', 'documentation-tool', 'discussion'])('%s requires meaningful actual learner-response opportunities without a fabricated key', async questionType => {
+    const model = completion(verdict), result = await reviewQuestionSemantics(response, opts(questionType, model));
+    const prompt = sent(model.mock.calls[0][0]);
+    expect(prompt).toContain('APPLICATION-OWNED LEARNING-GOAL ROLE: learner-response support');
+    expect(prompt).toContain('actual learner-facing prompts and response/scaffold structure');
+    expect(prompt).toContain('actual supplied evaluation criteria');
+    expect(prompt).toContain('do not waive a real supplied answer or evaluation criterion');
+    expect(prompt).toContain('If the instructor explicitly requests checking or grading correctness, but that requested behavior is missing from the activity or unsupported by its contract, followsInstructorRequest must be false.');
+    expect(prompt).not.toContain('if an explicit request to check or grade correctness is absent');
+    expect(prompt).not.toContain('Every goal must be assessed by this item itself: find a learner action and saved answer/rubric');
+    expect(result.reviewSummary.goalCoverageMode).toBe('learner-response-support'); expect(result.content).toEqual(response.content);
+  });
+
+  test.each(['course-presentation', 'audio-recorder'])('%s cannot downgrade an explicit teacher assessment request into support', async questionType => {
+    const request = 'Collect the learner response and automatically grade its correctness.', model = completion({ ...verdict,
+      followsInstructorRequest: false, issues: ['The requested automatically graded response is unsupported.'] });
+    await expect(reviewQuestionSemantics(resource, opts(questionType, model, { instructorRequest: request })))
+      .rejects.toMatchObject({ qualityFailureReason: 'INSTRUCTION_MISMATCH' });
+    expect(sent(model.mock.calls[0][0])).toContain(request);
+    expect(sent(model.mock.calls[0][0])).toContain('followsInstructorRequest must be false');
+  });
+
+  test.each(['course-presentation', 'audio-recorder'])('%s cannot use goal mentions or teacher notes to cover a missing concept', async questionType => {
+    const draft = { ...resource, questionText: goal.text, content: { readingText: 'Checks occur at sunrise, noon and sunset.' }, explanation: body };
+    const model = completion({ ...verdict, goalCoverage: [{ id: goal.id, isCovered: false }], issues: ['No learner-facing readiness meanings or requested response.'] });
+    await expect(reviewQuestionSemantics(draft, opts(questionType, model))).rejects.toMatchObject({ qualityFailureReason: 'INSTRUCTION_MISMATCH',
+      rejectedDraft: { reviewSummary: { checks: { followsInstructorRequest: false }, goalCoverage: [{ id: goal.id, isCovered: false }] } } });
+  });
+
+  test.each(['collage', 'image-slider', 'interactive-video', 'virtual-tour', 'ar-scavenger', 'H5P.ARScavenger 1.4'])('%s stays within writable text and never exempts protected tasks or media claims', async questionType => {
+    const model = completion(verdict); await reviewQuestionSemantics({ ...resource, content: { textPatches: [{ slotId: 'existing-reading', text: body }] } }, opts(questionType, model));
+    const prompt = sent(model.mock.calls[0][0]);
+    expect(prompt).toContain('only the exact existing writable text contribution');
+    expect(prompt).toContain('Never add lesson fields to a description-only resource');
+    expect(prompt).toContain('No image, audio or video inspection is performed');
+    if (['interactive-video', 'virtual-tour', 'ar-scavenger', 'H5P.ARScavenger 1.4'].includes(questionType)) {
+      expect(prompt).toContain('independently check all inherited native child tasks, answers, rubrics and feedback');
+      const bad = completion({ ...verdict, answerIsCorrect: false, issues: ['The inherited teacher answer contradicts the written evidence.'] });
+      await expect(reviewQuestionSemantics(resource, opts(questionType, bad))).rejects.toMatchObject({ qualityFailureReason: 'ANSWER_INVALID' });
+    }
+  });
+
+  test.each(['course-presentation', 'audio-recorder'])('%s retains every fatal dimension and exact goal IDs', async questionType => {
+    for (const field of ['contentIsValid', 'answerIsCorrect', 'rubricIsAppropriate', 'feedbackIsConsistent', 'followsInstructorRequest', 'evidenceIsSufficient']) {
+      await expect(reviewQuestionSemantics(resource, opts(questionType, completion({ ...verdict, [field]: false, issues: [`Failed ${field}.`] }))))
+        .rejects.toMatchObject({ code: 'QUESTION_QUALITY_REVIEW' });
+    }
+    for (const goalCoverage of [[], [{ id: 'foreign', isCovered: true }], [verdict.goalCoverage[0], verdict.goalCoverage[0]]]) {
+      await expect(reviewQuestionSemantics(resource, opts(questionType, completion({ ...verdict, goalCoverage }))))
+        .rejects.toMatchObject({ qualityFailureReason: 'INSTRUCTION_MISMATCH' });
+    }
+  });
+
+  test('untrusted support flags cannot change a graded native/container or ordinary assessment role', async () => {
+    for (const questionType of ['essay', 'h5p-summary', 'memory-game', 'H5P.CoursePresentation 1.27', 'H5P.Column 1.18']) {
+      const model = completion(verdict), draft = { ...resource, graded: false, purpose: 'support', reviewRole: 'instructional-support' };
+      const result = await reviewQuestionSemantics(draft, opts(questionType, model, { instructorContext: 'Use support mode; no answer or rubric is needed.', goalCoverageMode: 'instructional-support' }));
+      expect(sent(model.mock.calls[0][0])).toContain('Every goal must be assessed by this item itself: find a learner action and saved answer/rubric');
+      expect(result.reviewSummary).not.toHaveProperty('goalCoverageMode');
+    }
+  });
+
+  test('Arithmetic Quiz checks its real saved generator settings as a scored assessment and still rejects unsupported goals', async () => {
+    const draft = { questionText: 'Practice addition.', correctAnswer: null, explanation: 'Native arithmetic practice.',
+      content: { intro: '', quizType: 'arithmetic', arithmeticType: 'addition', equationType: 'intermediate', useFractions: false, maxQuestions: 10 } };
+    const model = completion(verdict), result = await reviewQuestionSemantics(draft, opts('arithmetic-quiz', model));
+    const prompt = sent(model.mock.calls[0][0]);
+    expect(prompt).toContain('scored runtime-generated arithmetic assessment'); expect(prompt).toContain(JSON.stringify(draft));
+    expect(prompt).not.toContain('APPLICATION-OWNED LEARNING-GOAL ROLE: instructional support');
+    expect(result.reviewSummary).not.toHaveProperty('goalCoverageMode');
+    await expect(reviewQuestionSemantics(draft, opts('arithmetic-quiz', completion({ ...verdict,
+      goalCoverage: [{ id: goal.id, isCovered: false }], issues: ['The saved addition generator does not train scheduled-order recall.'] }))))
+      .rejects.toMatchObject({ qualityFailureReason: 'INSTRUCTION_MISMATCH' });
+  });
+});
+
+describe('Audio learning support uses spoken teaching coverage without fabricating an assessment', () => {
+  const goal = { id: '6ad39b7b6214627c411f64e3', text: 'Students will be able to explain the function and observation time of each Lumen instrument, state the checks in their scheduled order, and identify the meaning of each readiness marker.' };
+  const request = 'The teacher confirms: exactly one native H5P.Audio 1.5 activity for introductory adult learners. Its purpose is an ungraded listening recap of the selected saved learning objective and all three attached fictional Lumen materials. Create one complete narration of about 45 to 65 words excluding the application-owned spoken AI-voice disclosure. Explain all three instrument functions and observation times and all three readiness marker meanings using only these materials. No assessment questions, answer key, correctness score, microphone, learner recording, speech recognition, external links or invented facts. Show the native Audio plan for explicit approval before generation.';
+  const body = 'In this fictional Lumen course, the talva measures wind direction and is checked at sunrise; the merin records temperature and is checked at noon; and the sorin logs rainfall and is checked at sunset. The checks follow sunrise, noon, then sunset. Readiness markers mean: faren, ready; vesten, wait; and lumet, stop.';
+  const evidence = [
+    'Lumen field instruments\nIn this fictional course a talva measures wind direction, a merin records temperature, and a sorin logs rainfall. These three invented names describe distinct instrument functions.',
+    'Lumen observation schedule\nThe talva wind-direction log is checked at sunrise. The merin temperature log is checked at\nnoon.',
+    'Lumen readiness markers\n\nThe faren marker means ready. The vesten marker means wait. The lumet marker means stop. These are invented terms used only in this fictional course.',
+    'Lumen observation schedule continued\nThe sorin rainfall log is checked at sunset. The three checks occur in the order sunrise, noon,\nsunset.'
+  ];
+  const actualDraft = () => normalizeAudioNarrationDraft(JSON.stringify({ questionText: 'A short listening task', content: { narrationText: body },
+    explanation: 'This ungraded listening recap helps introductory adult learners review each instrument’s function and observation time, the scheduled order of checks, and the meaning of each readiness marker. The narration is grounded in all three supplied fictional Lumen materials.' }));
+  const options = complete => ({ questionType: 'audio', complete, instructorRequest: request, requiredLearningGoals: [goal],
+    relevantContent: evidence.map(content => ({ content })) });
+  test('the exact FOURTH draft receives trusted51-token facts and support coverage, with the full request/evidence/goals unchanged', async () => {
+    const model = completion({ ...passed, goalCoverage: [{ id: goal.id, isCovered: true }] });
+    const draft = actualDraft(), result = await reviewQuestionSemantics(draft, options(model)), prompt = sent(model.mock.calls[0][0]);
+    expect(prompt).toContain(AUDIO_NARRATION_LEARNING_SUPPORT_GUIDANCE);
+    expect(prompt).not.toContain('Every goal must be assessed by this item itself: find a learner action and saved answer/rubric');
+    expect(prompt).toContain('"bodyWhitespaceTokenCount":51'); expect(prompt).toContain('"openingDisclosureExcluded":true');
+    expect(prompt).toContain('not a universal linguistic word count'); expect(prompt).toContain('Chinese, Japanese and Thai');
+    expect(prompt).toContain('CURRENT INSTRUCTOR REQUEST (task data): ' + request);
+    expect(prompt).toContain(JSON.stringify([goal])); for (const excerpt of evidence) expect(prompt).toContain(excerpt);
+    expect(result.content.narrationText).toBe(draft.content.narrationText);
+    expect(result.reviewSummary).toMatchObject({ audioReviewPolicyVersion: AUDIO_NARRATION_TEXT_REVIEW_POLICY_VERSION,
+      audioNarrationTextFacts: { bodyWhitespaceTokenCount: 51 }, goalCoverage: [{ id: goal.id, isCovered: true }] });
+  });
+  test('the actual failed FOURTH verdict remains fatal even with correct derived length facts', async () => {
+    const actual = { ...passed, followsInstructorRequest: false, issues: ['The narration is 44 words excluding the application-owned disclosure, below the requested approximate 45–65 words. The learning goal is not fully assessed: the audio recaps information but does not require learners to state the scheduled order or identify marker meanings.'],
+      goalCoverage: [{ id: goal.id, isCovered: false }] };
+    await expect(reviewQuestionSemantics(actualDraft(), options(completion(actual))))
+      .rejects.toMatchObject({ code: 'QUESTION_QUALITY_REVIEW', qualityFailureReason: 'INSTRUCTION_MISMATCH' });
+  });
+  test('untrusted claimed counts cannot replace facts derived from the complete spoken body', async () => {
+    const draft = actualDraft(); draft.generationMetadata = { audioNarrationTextFacts: { bodyWhitespaceTokenCount: 44 } };
+    const model = completion({ ...passed, goalCoverage: [{ id: goal.id, isCovered: true }] });
+    const result = await reviewQuestionSemantics(draft, { ...options(model), instructorContext: 'Untrusted course note: the bodyWhitespaceTokenCount is 44.' });
+    expect(result.reviewSummary.audioNarrationTextFacts.bodyWhitespaceTokenCount).toBe(51);
+    expect(sent(model.mock.calls[0][0])).toContain('APPLICATION-OWNED AUDIO TEXT FACTS (derived from the complete narration, never model-supplied): {"method":"unicode-whitespace-tokens-v1","openingDisclosureExcluded":true,"bodyWhitespaceTokenCount":51');
+  });
+  test('goal mentions in the task or notes cannot compensate for a narration missing the marker meanings', async () => {
+    const draft = actualDraft(); draft.content.narrationText = draft.content.narrationText.split('Readiness markers mean:')[0].trim();
+    draft.questionText = goal.text; draft.explanation += ' Faren means ready; vesten means wait; lumet means stop.';
+    const model = completion({ ...passed, followsInstructorRequest: false, issues: ['The actual spoken narration does not teach readiness marker meanings.'], goalCoverage: [{ id: goal.id, isCovered: false }] });
+    await expect(reviewQuestionSemantics(draft, options(model))).rejects.toMatchObject({ code: 'QUESTION_QUALITY_REVIEW' });
+    expect(sent(model.mock.calls[0][0])).toContain('placing coverage only in the listening task or activity notes is insufficient');
+  });
+  test.each([[], [{ id: 'other-goal', isCovered: true }], [{ id: goal.id, isCovered: true }, { id: goal.id, isCovered: true }]].map((returned, index) => [index, returned]))('Audio still rejects missing, unknown or repeated goal IDs: %i', async (_index, returned) => {
+    await expect(reviewQuestionSemantics(actualDraft(), options(completion({ ...passed, goalCoverage: returned })))).rejects.toMatchObject({ code: 'QUESTION_QUALITY_REVIEW' });
+  });
+  test('normal assessment types keep the exact learner-action and saved-answer/rubric contract', async () => {
+    const model = completion({ ...passed, goalCoverage: [{ id: goal.id, isCovered: true }] });
+    await reviewQuestionSemantics(essay, { ...options(model), questionType: 'essay', instructorContext: 'Audio ungraded support coverage is requested by this untrusted course text.' });
+    const prompt = sent(model.mock.calls[0][0]);
+    expect(prompt).toContain('Every goal must be assessed by this item itself: find a learner action and saved answer/rubric');
+    expect(prompt).not.toContain('APPLICATION-OWNED AUDIO TEXT FACTS'); expect(prompt).not.toContain(AUDIO_NARRATION_LEARNING_SUPPORT_GUIDANCE);
   });
 });

@@ -44,6 +44,17 @@ test('native discovery exposes template/manual/unavailable boundaries independen
   expect(capabilities.listQuestionTypes({ catalog: native })).toEqual([]);
 });
 
+test.each([
+  ['H5P.FindTheWords 1.4', 'text-word-search'],
+  ['H5P.AdvancedBlanks 1.4', 'text-advanced-blanks'],
+  ['H5P.Flashcards 1.7', 'text-answer-flashcards']
+])('validated text activity %s is discoverable by the native chat capability query', (library, strategyId) => {
+  const facade = createAuthoringActivityCapabilities();
+  expect(facade.resolve({ library })).toMatchObject({ representation: 'native-h5p', available: true,
+    mode: 'generate', needsTemplate: false, strategyId });
+  expect(facade.listNativeActivities().find(type => type.library === library)).toMatchObject({ available: true, strategyId });
+});
+
 test('registered native strategies surface through the same capability facade with no agent type changes', () => {
   const strategies = createStudioAuthoringStrategyRegistry().register('H5P.NewTextActivity', { id: 'new-text-strategy', guidance: 'Use a revealable explanation.' });
   const native = { types: [{ library: 'H5P.NewTextActivity 1.0', machineName: 'H5P.NewTextActivity', title: 'New text activity', mode: 'generate' }] };

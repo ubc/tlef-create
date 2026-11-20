@@ -18,8 +18,8 @@ The Dashboard keeps the summary cards for **Active Courses**, **Total Quizzes**,
 After at least one course exists, the Dashboard replaces the static setup tutorial with live information from saved work:
 
 - **Continue where you left off** selects the most recently active course and shows one specific next action, the Quiz and stage it belongs to, and a direct button to the correct page.
-- **Needs attention** shows up to three unfinished or blocked items, such as a failed course material, a course with no ready source, or a Quiz that still needs materials, objectives, generation, or review.
-- **Your courses** shows each course's ready material count, Quiz and question totals, last activity, and a link to its current recommended action.
+- **Needs attention** shows up to three unfinished or blocked items, such as a failed course material, a course with no ready source, or a Quiz that still needs materials, objectives, or generation.
+- Select **CREATE** in the upper-left corner to return to the Dashboard. Open courses from **Courses** in the sidebar.
 
 The short three-step introduction appears only when no course exists. Select **Create Your First Course** to open the same course-creation flow as **Create Course** in the sidebar. Dashboard recommendations are shortcuts based on saved progress; they do not change content automatically.
 
@@ -27,24 +27,24 @@ Existing questions remain reviewable even if an older progress flag is missing o
 
 ## Create and open Quizzes
 
-The Course Home keeps the numbered setup guide, Course Materials, and **Quizzes** inside one workspace. Course Materials appear before Quizzes because successfully processed sources are the prerequisite for grounded generation. Select **Add Quiz** to create another item. Each quiz card shows its current step and next recommended action, and a newly created Quiz appears in the course list and left sidebar immediately.
+On Course Home, **Quizzes** sits beside **Course Materials** on wide screens. On narrow screens, materials appear first. Use **Find Quiz** to filter the cards by name or **Add Quiz** to create another. To resume a Quiz, select its card in **Quizzes**. A Quiz with saved questions is marked **Complete** and opens **Preview and export**. A Quiz without saved questions opens its next creation step.
 
-Selecting Course details, Course materials, or Quizzes changes both the highlighted section and the guidance panel. The guidance updates again when uploads finish, fail, or become ready, so a completed upload should offer **Continue to Quizzes** instead of continuing to ask for the first material.
+Use the **Course Materials** toolbar to upload files, import from Canvas, add a URL, or paste text. The panel shows how many sources are ready and flags sources that need attention. On wide screens the panels scroll independently, and **Linked Studio activities** sits below the materials.
+
+In an open Quiz, use **Back to Course** above the title to return to Course Home. To delete the Quiz, open **More Quiz actions** next to **Coverage Map**, choose **Delete** with the Quiz name, and confirm in the dialog.
+
+On desktop, opening a Quiz from a course collapses the course sidebar. Refreshing the Quiz loads it with the sidebar already collapsed. Use **Expand sidebar** at the left edge to show your courses again. On wide screens, the Quiz steps appear to the left of the current work area.
 
 ## Recommended end-to-end workflow
 
-Course setup has three numbered stages:
-
-1. **Course details:** name the shared workspace.
-2. **Course materials:** add PDF or DOCX files, approved URLs, or pasted text. Materials may be added later, but grounded AI generation requires processed sources.
-3. **Quizzes:** create one or more activities from the shared course content.
+Create a course, add and process shared source materials, then create a Quiz.
 
 Each Quiz then has five numbered steps:
 
 1. **Materials:** assign only the course sources relevant to this object.
 2. **Learning Objectives:** generate from evidence, paste existing objectives, or add them manually.
 3. **Generate:** choose ASSESS, SUPPORT, or GAMIFY, compare activity formats, review the question plan, and generate questions.
-4. **Review:** verify correctness, answer options, feedback, evidence, and ordering.
+4. **Review:** optionally check correctness, answer options, feedback, evidence, and ordering, and edit questions as needed.
 5. **Preview & Export:** experience the final activity and export it to H5P, PDF, Markdown, or Canvas.
 
 **Coverage Map** is a quality tool rather than a required final step. Open it after objectives exist and again after generation to find missing or duplicated coverage without losing your place in the five-step workflow.

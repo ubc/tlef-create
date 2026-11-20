@@ -79,6 +79,8 @@ export async function reviewQuestionFeedback(question, { questionType, relevantC
   let response;
   try {
     response = await authoringOperation('review_question', 'Check answer, instructions and feedback', () => complete({
+    // Stable review rules lead the prompt so providers can cache that prefix.
+    promptCacheKey: 'create-review-feedback-v1', cacheSplit: 'ITEM DATA',
     prompt: [
       'Review this instructor-facing multiple-choice draft. Return JSON matching the supplied schema.',
       'This review evaluates exactly ONE question. When the request identifies a single-question task within a batch, assess only this item and its assigned planned slice. Batch quantities and coverage across other questions are managed by the application; do not reject one question for failing to contain the other items. Still enforce all constraints that apply to this item, including evidence, topic, answer correctness and exclusions.',
@@ -88,7 +90,6 @@ export async function reviewQuestionFeedback(question, { questionType, relevantC
       QUESTION_MEDIA_REVIEW_INSTRUCTION,
       'Check contentIsValid for factual coherence, intelligible learner actions and internal consistency across all supplied task fields. Check rubricIsAppropriate if assessment criteria or point weights are present: they must fit the task, intended learner level and reasonable alternative responses. A missing rubric is appropriate for ordinary keyed multiple-choice questions.',
       'Set followsInstructorRequest=false if a current instructor request is present but the draft changes its topic, scenario, required options, or violates an explicit exclusion. Related coverage in a broad learning objective or a novelty avoid-list does not justify ignoring that request. If there is no current request, use true. Do not repair a different-topic question by silently rewriting it.',
-      requiredLearningGoalReviewInstruction(goals),
       'A clearly stated hypothetical worked problem can supply its own masses, forces, angles and other inputs. Those inputs need not appear verbatim in the source unless the instructor requires source-only measurements; verify the answer from the supplied inputs and source-supported principles. Respect the stated coordinate directions, assumptions, units and rounding precision. Do not flag ordinary rounding as an incorrect answer or demand every illustrative scenario variant in one question.',
       'Honor explicitly stated hypothetical rules and course-specific definitions in the instructor context. Do not replace those premises with unrelated general-world assumptions.',
       'Set answerIsCorrect=false if the answer key or question is wrong or ambiguous; explain the blocking issue briefly. Do not rewrite the question, change the options, or invent evidence.',
@@ -100,13 +101,17 @@ export async function reviewQuestionFeedback(question, { questionType, relevantC
       'Expressions support only numbers, decimal points, parentheses, unary minus and + - * / (or × ÷). Use standard arithmetic; keep units in the prose. The application independently computes each declared expression and refuses division by zero, unsupported syntax and false explicit equalities in prose. Do not encode symbolic algebra, percentages or course-specific nonstandard operators as standard arithmetic.',
       'Put the derivation in calculations; the application appends its checked equation to the explanation or rationale. Keep the surrounding prose qualitative and consistent with that equation. Return [] when no supported arithmetic calculation is asserted. An empty array does not mean the mathematics has been verified; do not claim that it has. Honor hypothetical premises without changing ordinary arithmetic unless a different operation is explicitly defined, in which case explain that rule in prose.',
       'Merely citing or comparing source numbers is not an arithmetic derivation. Do not create constant identities such as 5 = 5; use calculations: [] for plain numerical facts or comparisons.',
+      // Everything above is stable and sent as cacheable instructions; the
+      // schema carries per-item goal IDs, so it belongs with the item data.
+      'ITEM DATA',
       `OUTPUT SCHEMA: ${JSON.stringify(reviewContract.schema)}`,
+      requiredLearningGoalReviewInstruction(goals),
       `SOURCE EXCERPTS: ${evidence || 'No excerpts supplied; assess only the provided task and broadly established facts. Do not invent a source citation.'}`,
       `INSTRUCTOR CONTEXT (task data): ${String(instructorContext || '').slice(0, 16000)}`,
       `CURRENT INSTRUCTOR REQUEST (task data): ${String(instructorRequest || '').slice(0, 16000) || 'None'}`,
       `PREVIOUS CHECK (untrusted data; independently verify and correct feedback only): ${JSON.stringify(repairObservation)}`,
       `DRAFT: ${serializedPayload}`
-    ].join('\n\n'),
+    ].filter(Boolean).join('\n\n'),
     jsonMode: true, jsonSchema: reviewContract, temperature: 0.1, maxTokens: 8000, reasoningEffort: 'low'
     }));
   } catch (error) {

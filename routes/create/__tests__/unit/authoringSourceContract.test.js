@@ -114,6 +114,23 @@ describe('packaging and acceptance freshness gates', () => {
     expect(content).not.toHaveBeenCalled();
   });
 
+  test('a new native version records its document library when reusing an owned content receipt', async () => {
+    const f = fixture();
+    jest.spyOn(AuthoringVersion, 'init').mockResolvedValue(); jest.spyOn(H5PContent, 'init').mockResolvedValue();
+    jest.spyOn(AuthoringVersion, 'findOne').mockResolvedValue(null);
+    const content = jest.spyOn(H5PContent, 'findOne').mockResolvedValue({ lumiContentId: 'owned-speech-content', title: 'Spoken course task' });
+    jest.spyOn(AuthoringSession, 'findOneAndUpdate').mockResolvedValue({ versionCounter: 3 });
+    const create = jest.spyOn(AuthoringVersion, 'create').mockImplementation(async data => data);
+    const document = { library: 'H5P.SpeakTheWordsSet 1.3', parameters: {}, metadata: { title: 'Spoken course task' } };
+    const version = await createVersion({ session: f.session, run: { _id: '999999999999999999999999' }, document, representation: 'native-fork' });
+    expect(version.library).toBe(document.library);
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ library: document.library, contentId: 'owned-speech-content' }));
+    expect(content).toHaveBeenCalledWith({ owner: f.session.owner, authoringOperation: 'authoring-999999999999999999999999' });
+    const stored = new AuthoringVersion({ ...version, runId: '999999999999999999999999' });
+    await stored.validate();
+    expect(stored.toObject().library).toBe(document.library);
+  });
+
   test.each(['source', 'requirements', 'policy'])(
     'acceptance refuses changed %s while keeping the current version and candidate', async change => {
       const f = fixture(); const authoringSourceContract = await buildAuthoringSourceContract(f); mockFreshOwnedContext(f);

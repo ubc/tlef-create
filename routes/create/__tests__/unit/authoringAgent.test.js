@@ -5,17 +5,21 @@ import Material from '../../models/Material.js';
 import Quiz from '../../models/Quiz.js';
 import LearningObjective from '../../models/LearningObjective.js';
 import { AuthoringRun, AuthoringSession } from '../../models/StudioAuthoring.js';
-import { authorizesAgentBuild, buildAgentPrompt, runAuthoringAgent, canResumeAuthoringAgent } from '../../services/authoring/authoringAgent.js';
+import { authorizesAgentBuild, buildAgentPrompt, runAuthoringAgent, canResumeAuthoringAgent, setAuthoringModelRetryDelaysForTest } from '../../services/authoring/authoringAgent.js';
 import { digest } from '../../services/authoring/authoringContracts.js';
 import { authoringScopeHash, mergeAuthoringTaskContext } from '../../services/authoring/authoringTaskContext.js';
 import { getStudioCatalog } from '../../services/h5pStudioCatalog.js';
 
+// The agent sends stable rules as instructions and this turn's data as prompt.
+const joined = ({ instructions = '', prompt = '' }) => instructions ? `${instructions}\n\n${prompt}` : prompt;
 const owner = '111111111111111111111111';
 const session = { _id: '222222222222222222222222', owner, courseId: '333333333333333333333333', mode: 'explore',
   instructions: 'Help me think about teaching mechanics.', materialIds: [], objectiveIds: [], contextCourse: true };
 const request = (latestRequest = 'How should I teach Newton’s laws?', extra = {}) => ({ session: { ...session },
   run: { _id: '444444444444444444444444', sessionId: session._id, owner, leaseToken: 'test-lease' },
   latestRequest, userId: owner, guard: jest.fn(async () => {}), checkpoint: jest.fn(async () => {}), ...extra });
+// A build request sent from the Build activity stage.
+const buildRequest = (latestRequest, extra = {}) => request(latestRequest, { ...extra, session: { ...session, ...(extra.session || {}), mode: 'build' } });
 const savedState = (options, fields) => ({ version: 1, inputHash: digest({ sessionId: options.session._id, latestRequest: options.latestRequest, requestId: options.run.input?.requestId || options.run.requestId }),
   step: 1, observations: [], requirements: {}, ...fields });
 const response = result => ({ content: JSON.stringify(result) });
@@ -38,8 +42,8 @@ test.each(['Help me generate questions based on this, you decide how many.', '�
   const material = { _id: materialId, name: 'week3-lecture-notes', content: 'Newton laws of motion and free-body diagrams.',
     uploadedBy: owner, folder: session.courseId, processingStatus: 'completed', updatedAt: new Date('2026-10-06') };
   jest.spyOn(Material, 'findOne').mockReturnValue({ select: () => ({ lean: async () => material }) });
-  const options = request(latestRequest, { session: { ...session, contextCourse: false, materialIds: [materialId] } });
-  const complete = jest.spyOn(llmService, 'streamCompletion').mockImplementation(async ({ prompt }) => {
+  const options = buildRequest(latestRequest, { session: { ...session, contextCourse: false, materialIds: [materialId] } });
+  const complete = jest.spyOn(llmService, 'streamCompletion').mockImplementation(async call => { const prompt = joined(call);
     expect(Material.findOne).toHaveBeenCalledTimes(1);
     expect(prompt).toContain(material.content);
     expect(prompt).toContain(material.name);
@@ -58,7 +62,7 @@ test.each(['Help me generate questions based on this, you decide how many.', '�
 test('an unavailable attached source supplies its real error before the model decides', async () => {
   const materialId = '555555555555555555555555';
   jest.spyOn(Material, 'findOne').mockReturnValue({ select: () => ({ lean: async () => ({ _id: materialId, processingStatus: 'processing' }) }) });
-  const complete = jest.spyOn(llmService, 'streamCompletion').mockImplementation(async ({ prompt }) => {
+  const complete = jest.spyOn(llmService, 'streamCompletion').mockImplementation(async call => { const prompt = joined(call);
     expect(prompt).toContain('must finish processing before it can be read');
     return response({ action: 'reply', reply: 'The selected notes are still processing. Resume after they finish.', clarification: [] });
   });
@@ -93,7 +97,7 @@ test('tools feed actual results into the next model decision and final results r
   const result = await runAuthoringAgent(options);
   expect(result).toMatchObject({ action: 'reply', clarification: [] });
   expect(complete).toHaveBeenCalledTimes(2);
-  expect(complete.mock.calls[1][0].prompt).toContain('Checked 0 saved teaching requirements');
+  expect(joined(complete.mock.calls[1][0])).toContain('Checked 0 saved teaching requirements');
   expect(options.run.agentState.phase).toBe('completed');
   expect(await runAuthoringAgent(options)).toEqual(result);
   expect(complete).toHaveBeenCalledTimes(2);
@@ -148,30 +152,62 @@ test('explicit recovery preserves known valid receipts and resets unreadable or 
 test('exploration cannot silently build even when a model proposes it; explicit build needs checked requirements', async () => {
   const options = request();
   const complete = jest.spyOn(llmService, 'streamCompletion').mockResolvedValue(response({ action: 'build_plan', reply: 'I’ll prepare a plan.', clarification: [] }));
-  await expect(runAuthoringAgent(options)).rejects.toMatchObject({ code: 'AUTHORING_RESPONSE' });
-  await expect(runAuthoringAgent(options)).rejects.toMatchObject({ code: 'AUTHORING_RESPONSE' });
+  const explored = await runAuthoringAgent(options);
+  expect(explored).toMatchObject({ action: 'reply', reply: expect.stringContaining('Build activity') });
+  expect(await runAuthoringAgent(options)).toEqual(explored);
   expect(complete).toHaveBeenCalledTimes(1);
-  const build = request('按这个方向出题，生成15道题。');
+  expect(options.run.agentState.observations.some(row => row.tool === 'check_requirements')).toBe(false);
+  const build = request('按这个方向出题，生成15道题。', { session: { ...session, mode: 'build' } });
   complete.mockResolvedValueOnce(response({ action: 'tool', tool: 'check_requirements', arguments: {} }))
     .mockResolvedValueOnce(response({ action: 'build_plan', reply: '我会提出15道题的教学计划。', clarification: [] }));
   expect(await runAuthoringAgent(build)).toMatchObject({ action: 'build_plan' });
   expect(build.run.agentState.observations[0].result.fields.questionCount).toBe(15);
 });
 
-test('invalid paid output stays saved and a revoked execution cannot start a model call', async () => {
+test('unreadable output is diagnosed for a bounded number of corrections, then stops with its receipt saved', async () => {
   const options = request();
   const complete = jest.spyOn(llmService, 'streamCompletion').mockResolvedValue({ content: 'unreadable output' });
-  await expect(runAuthoringAgent(options)).rejects.toMatchObject({ code: 'AUTHORING_RESPONSE' });
-  expect(options.run.agentState).toMatchObject({ phase: 'model_saved', rawResponse: 'unreadable output' });
-  await expect(runAuthoringAgent(options)).rejects.toMatchObject({ code: 'AUTHORING_RESPONSE' });
-  expect(complete).toHaveBeenCalledTimes(1);
+  await expect(runAuthoringAgent(options)).rejects.toMatchObject({ code: 'AUTHORING_RESPONSE', message: expect.stringContaining('after 3 corrections') });
+  expect(complete).toHaveBeenCalledTimes(4);
+  expect(options.run.agentState).toMatchObject({ phase: 'model_saved', rawResponse: 'unreadable output', decisionRepairs: 3 });
+  expect(options.run.agentState.observations.filter(row => row.tool === 'validate_final_decision')).toHaveLength(3);
+  expect(joined(complete.mock.calls[1][0])).toContain('was not one JSON decision object');
   AuthoringRun.updateOne.mockResolvedValue({ matchedCount: 0 });
   await expect(runAuthoringAgent(request())).rejects.toMatchObject({ code: 'AUTHORING_AGENT_STATE' });
-  expect(complete).toHaveBeenCalledTimes(1);
+  expect(complete).toHaveBeenCalledTimes(4);
+});
+
+test('an unreadable decision is corrected by the next model step instead of ending the task', async () => {
+  const options = request();
+  const complete = jest.spyOn(llmService, 'streamCompletion')
+    .mockResolvedValueOnce({ content: 'Sure! Here is my plan…' })
+    .mockResolvedValueOnce(response({ action: 'tool', tool: 'nonexistent_tool', arguments: {} }))
+    .mockResolvedValueOnce(response({ action: 'reply', reply: 'Start with a misconception probe.', clarification: [] }));
+  expect(await runAuthoringAgent(options)).toMatchObject({ action: 'reply', reply: 'Start with a misconception probe.' });
+  expect(complete).toHaveBeenCalledTimes(3);
+  expect(joined(complete.mock.calls[2][0])).toContain('Unsupported tool call');
+});
+
+test('transient model-service failures are retried before the decision is saved', async () => {
+  setAuthoringModelRetryDelaysForTest([0, 0]);
+  try {
+    const options = request();
+    const complete = jest.spyOn(llmService, 'streamCompletion')
+      .mockRejectedValueOnce(Object.assign(new Error('Bad gateway'), { status: 502 }))
+      .mockRejectedValueOnce(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } }))
+      .mockResolvedValueOnce(response({ action: 'reply', reply: 'Recovered.', clarification: [] }));
+    expect(await runAuthoringAgent(options)).toMatchObject({ reply: 'Recovered.' });
+    expect(complete).toHaveBeenCalledTimes(3);
+    expect(options.run.agentState.step).toBe(1);
+    const quota = request();
+    complete.mockReset().mockRejectedValue(Object.assign(new Error('quota'), { status: 401 }));
+    await expect(runAuthoringAgent(quota)).rejects.toMatchObject({ status: 401 });
+    expect(complete).toHaveBeenCalledTimes(1);
+  } finally { setAuthoringModelRetryDelaysForTest(undefined); }
 });
 
 test('a clear build automatically performs an omitted free requirement check without another model decision', async () => {
-  const options = request('Create 3 easy questions.');
+  const options = buildRequest('Create 3 easy questions.');
   const complete = jest.spyOn(llmService, 'streamCompletion').mockResolvedValue(response({ action: 'build_plan', reply: 'Prepare a reviewable plan.', clarification: [] }));
   const result = await runAuthoringAgent(options);
   expect(result.action).toBe('build_plan');
@@ -183,32 +219,59 @@ test('a clear build automatically performs an omitted free requirement check wit
 
 test('an explicit native request checks installed capabilities and stages a plan without generating content', async () => {
   const library = getStudioCatalog().types.find(type => type.machineName === 'H5P.Chart' && type.mode === 'generate').library;
-  const options = request('Create a Chart for these teaching facts.');
+  const options = buildRequest('Create a Chart for these teaching facts.');
   const complete = jest.spyOn(llmService, 'streamCompletion')
-    .mockResolvedValueOnce(response({ action: 'tool', tool: 'list_activity_types', arguments: {} }))
+    .mockResolvedValueOnce(response({ action: 'tool', tool: 'list_activity_types', arguments: { representation: 'native-h5p', library } }))
     .mockResolvedValueOnce(response({ action: 'build_native_plan', library, reply: 'Review a Chart proposal.', clarification: [] }));
   expect(await runAuthoringAgent(options)).toMatchObject({ action: 'build_native_plan', library });
   expect(options.run.agentState.observations.map(item => item.tool)).toEqual(['list_activity_types', 'check_requirements']);
   expect(complete).toHaveBeenCalledTimes(2);
 });
 
-test('a native build cannot bypass the actual capability lookup', async () => {
-  const options = request('Create a Chart for these teaching facts.');
-  jest.spyOn(llmService, 'streamCompletion').mockResolvedValue(response({ action: 'build_native_plan', library: 'H5P.Chart 1.2', reply: 'Create a Chart.', clarification: [] }));
-  await expect(runAuthoringAgent(options)).rejects.toMatchObject({ code: 'AUTHORING_RESPONSE' });
-});
-
-test('an automatic requirement check still prevents a conflicting count from reaching planning', async () => {
-  const options = request('Create 3 questions or 5 questions.');
-  const complete = jest.spyOn(llmService, 'streamCompletion').mockResolvedValue(response({ action: 'build_plan', reply: 'Prepare a plan.', clarification: [] }));
-  await expect(runAuthoringAgent(options)).rejects.toMatchObject({ code: 'AUTHORING_RESPONSE' });
-  expect(options.run.agentState.observations[0].result.countIssue).toBeTruthy();
-  await expect(runAuthoringAgent(options)).rejects.toMatchObject({ code: 'AUTHORING_RESPONSE' });
+test('a native build performs the skipped capability lookup itself before staging the plan', async () => {
+  const library = getStudioCatalog().types.find(type => type.machineName === 'H5P.Chart' && type.mode === 'generate').library;
+  const options = buildRequest('Create a Chart for these teaching facts.');
+  const complete = jest.spyOn(llmService, 'streamCompletion').mockResolvedValue(response({ action: 'build_native_plan', library, reply: 'Create a Chart.', clarification: [] }));
+  expect(await runAuthoringAgent(options)).toMatchObject({ action: 'build_native_plan', library });
+  expect(options.run.agentState.observations.map(item => item.tool)).toEqual(['check_requirements', 'list_activity_types']);
   expect(complete).toHaveBeenCalledTimes(1);
 });
 
-test('the decision budget ends a tool loop without an unbounded bill or automatic planning', async () => {
+test('an unknown native library becomes a diagnostic instead of a staged plan', async () => {
+  const options = buildRequest('Create a Chart for these teaching facts.');
+  const complete = jest.spyOn(llmService, 'streamCompletion')
+    .mockResolvedValueOnce(response({ action: 'build_native_plan', library: 'H5P.NotInstalled 9.9', reply: 'Create it.', clarification: [] }))
+    .mockResolvedValueOnce(response({ action: 'reply', reply: 'That type is not installed; Chart is available.', clarification: [] }));
+  expect(await runAuthoringAgent(options)).toMatchObject({ action: 'reply' });
+  expect(joined(complete.mock.calls[1][0])).toContain('is not an installed native H5P type');
+});
+
+test('an automatic requirement check turns a conflicting count into a question instead of planning', async () => {
+  const options = buildRequest('Create 3 questions or 5 questions.');
+  const complete = jest.spyOn(llmService, 'streamCompletion').mockResolvedValue(response({ action: 'build_plan', reply: 'Prepare a plan.', clarification: [] }));
+  const result = await runAuthoringAgent(options);
+  expect(options.run.agentState.observations[0].result.countIssue).toBeTruthy();
+  expect(result).toMatchObject({ action: 'reply', clarification: [expect.objectContaining({ question: expect.stringContaining('How many questions') })] });
+  expect(await runAuthoringAgent(options)).toEqual(result);
+  expect(complete).toHaveBeenCalledTimes(1);
+});
+
+test('a build decision that still has open choices asks them instead of failing', async () => {
+  const options = buildRequest('Create 3 easy questions.');
+  jest.spyOn(llmService, 'streamCompletion').mockResolvedValue(response({ action: 'build_plan', reply: 'Which format?',
+    clarification: [{ question: 'Which format?', options: ['Multiple choice', 'True/false'] }] }));
+  expect(await runAuthoringAgent(options)).toMatchObject({ action: 'reply', clarification: [expect.objectContaining({ question: 'Which format?' })] });
+});
+
+test('an exact repeated tool loop stops after the bounded corrections instead of the full budget', async () => {
   const complete = jest.spyOn(llmService, 'streamCompletion').mockResolvedValue(response({ action: 'tool', tool: 'check_requirements', arguments: {} }));
+  await expect(runAuthoringAgent(request())).rejects.toMatchObject({ code: 'AUTHORING_RESPONSE', message: expect.stringContaining('You already called check_requirements') });
+  expect(complete).toHaveBeenCalledTimes(5);
+});
+
+test('the decision budget ends a tool loop without an unbounded bill or automatic planning', async () => {
+  let attempt = 0;
+  const complete = jest.spyOn(llmService, 'streamCompletion').mockImplementation(async () => response({ action: 'tool', tool: 'check_requirements', arguments: { attempt: attempt++ } }));
   const options = request();
   await expect(runAuthoringAgent(options)).rejects.toMatchObject({ code: 'AUTHORING_AGENT_BUDGET' });
   expect(options.run.agentState.phase).toBe('budget_exhausted');
@@ -219,7 +282,7 @@ test('the decision budget ends a tool loop without an unbounded bill or automati
 
 test('only authorized material selections reach the final decision', async () => {
   const materialId = '555555555555555555555555';
-  const options = request('Build a short quiz from the relevant course material.');
+  const options = buildRequest('Build a short quiz from the relevant course material.');
   jest.spyOn(Material, 'find').mockReturnValue({ select: () => ({ lean: async () => [{ _id: materialId, processingStatus: 'completed' }] }) });
   const complete = jest.spyOn(llmService, 'streamCompletion')
     .mockResolvedValueOnce(response({ action: 'tool', tool: 'select_materials', arguments: { materialIds: [materialId] } }))
@@ -241,7 +304,7 @@ test('requirements extracted this turn are visible to the next tool and model wh
   const result = await runAuthoringAgent(options);
   expect(result.requirements).toEqual({ audience: { value: 'First-year physics', quote: 'first-year physics students' }, difficulty: { value: 'easy', quote: 'easy' } });
   expect(options.run.agentState.observations[0].result.fields).toMatchObject({ audience: 'First-year physics', difficulty: 'easy', questionCount: 5 });
-  expect(complete.mock.calls[1][0].prompt).toContain('SAVED TEACHING REQUIREMENTS');
+  expect(joined(complete.mock.calls[1][0])).toContain('SAVED TEACHING REQUIREMENTS');
 });
 
 test('a rejected selection is an observed tool failure, never a returned material change', async () => {
@@ -254,7 +317,7 @@ test('a rejected selection is an observed tool failure, never a returned materia
   const result = await runAuthoringAgent(options);
   expect(result.materialIds).toBeUndefined();
   expect(options.run.agentState.observations[0].result.error).toBe(true);
-  expect(complete.mock.calls[1][0].prompt).toContain('selection cannot change');
+  expect(joined(complete.mock.calls[1][0])).toContain('selection cannot change');
 });
 
 test('a follow-up receives saved real source observations after fresh source checks without repeating reads or inheriting requirements', async () => {
@@ -275,8 +338,8 @@ test('a follow-up receives saved real source observations after fresh source che
   const followup = request('How would the demonstration work?', { session: { ...first.session } });
   followup.run._id = '666666666666666666666666'; followup.run.input = { requestId: 'source-followup-request' };
   await runAuthoringAgent(followup);
-  expect(complete.mock.calls[2][0].prompt).toContain('PAST VERIFIED TOOL RESULTS');
-  expect(complete.mock.calls[2][0].prompt).toContain('Newton force source detail.');
+  expect(joined(complete.mock.calls[2][0])).toContain('PAST VERIFIED TOOL RESULTS');
+  expect(joined(complete.mock.calls[2][0])).toContain('Newton force source detail.');
   expect(Material.findOne).toHaveBeenCalledTimes(1);
   expect(Material.find).toHaveBeenCalledTimes(1);
   expect(followup.run.agentState.observations).toEqual([]);
@@ -287,7 +350,7 @@ test('only an authorized objective selection tool can supply objective IDs to an
   const quizId = '555555555555555555555555'; const objectiveId = '666666666666666666666666';
   jest.spyOn(Quiz, 'find').mockReturnValue({ select: () => ({ lean: async () => [{ _id: quizId, learningObjectives: [objectiveId] }] }) });
   jest.spyOn(LearningObjective, 'find').mockReturnValue({ select: () => ({ lean: async () => [{ _id: objectiveId, quiz: quizId, text: 'Explain Newton’s law.', updatedAt: new Date('2026-10-01T10:00:00Z') }] }) });
-  const options = request('Create 3 questions using a relevant saved objective.');
+  const options = buildRequest('Create 3 questions using a relevant saved objective.');
   const complete = jest.spyOn(llmService, 'streamCompletion')
     .mockResolvedValueOnce(response({ action: 'tool', tool: 'select_objectives', arguments: { objectiveIds: [objectiveId] } }))
     .mockResolvedValueOnce(response({ action: 'build_plan', reply: 'Propose three questions.', clarification: [], objectiveIds: ['aaaaaaaaaaaaaaaaaaaaaaaa'] }));
@@ -313,7 +376,7 @@ test('an infeasible batch count becomes an actual free observation and a clarifi
   expect(result.action).toBe('reply'); expect(result.clarification).toHaveLength(1);
   expect(options.run.agentState.observations[0]).toMatchObject({ tool: 'check_question_revision', result: { ready: false,
     diagnostic: { code: 'QUESTION_COVERAGE_CONFLICT', minimumQuestionCount: 2 } } });
-  expect(complete.mock.calls[1][0].prompt).toContain('QUESTION_COVERAGE_CONFLICT');
+  expect(joined(complete.mock.calls[1][0])).toContain('QUESTION_COVERAGE_CONFLICT');
   expect(complete).toHaveBeenCalledTimes(2);
   expect(await runAuthoringAgent(options)).toEqual(result);
   expect(complete).toHaveBeenCalledTimes(2);
@@ -336,7 +399,7 @@ test.each([
   const result = await runAuthoringAgent(options);
   expect(result.action).toBe('reply');
   expect(options.run.agentState.observations[0]).toMatchObject({ tool: 'check_question_revision', result: { ready: false, diagnostic: { code } } });
-  expect(complete).toHaveBeenCalledTimes(1); expect(complete.mock.calls[0][0].prompt).toContain(code);
+  expect(complete).toHaveBeenCalledTimes(1); expect(joined(complete.mock.calls[0][0])).toContain(code);
   expect(await runAuthoringAgent(options)).toEqual(result); expect(complete).toHaveBeenCalledTimes(1);
 });
 
@@ -356,9 +419,9 @@ test('an invalid final selection becomes a bounded diagnostic and the corrected 
       result: expect.objectContaining({ ready: true, revisionCount: 1, additionCount: 0 }) })
   ]);
   expect(options.run.agentState.invalidFinalReceipts).toEqual([{ step: 1, rawResponse: JSON.stringify(invalid) }]);
-  expect(complete.mock.calls[1][0].prompt).toContain('Choose all questions or explicit question indices');
-  expect(complete.mock.calls[1][0].prompt).toContain('not permission to widen the request');
-  expect(complete.mock.calls[1][0].prompt).not.toContain('invalidFinalReceipts');
+  expect(joined(complete.mock.calls[1][0])).toContain('Choose all questions or explicit question indices');
+  expect(joined(complete.mock.calls[1][0])).toContain('not permission to widen the request');
+  expect(joined(complete.mock.calls[1][0])).not.toContain('invalidFinalReceipts');
   expect(complete).toHaveBeenCalledTimes(2);
   expect(await runAuthoringAgent(options)).toEqual(result);
   expect(complete).toHaveBeenCalledTimes(2);
@@ -377,9 +440,9 @@ test('explicit recovery diagnoses the saved sixth invalid final without losing r
   const complete = jest.spyOn(llmService, 'streamCompletion').mockResolvedValue(response({ ...invalid, scope: undefined }));
   expect(await runAuthoringAgent(options)).toMatchObject({ action: 'revise_questions', questionIndices: [2] });
   expect(complete).toHaveBeenCalledTimes(1);
-  expect(complete.mock.calls[0][0].prompt).toContain('"lastValidatedQuestionRevision":{"questionIndices":[2]}');
-  expect(complete.mock.calls[0][0].prompt).toContain('instead of repeating that tool');
-  expect(complete.mock.calls[0][0].prompt).toContain('do not add scope:"all" to explicit questionIndices');
+  expect(joined(complete.mock.calls[0][0])).toContain('"lastValidatedQuestionRevision":{"questionIndices":[2]}');
+  expect(joined(complete.mock.calls[0][0])).toContain('instead of repeating that tool');
+  expect(joined(complete.mock.calls[0][0])).toContain('do not add scope:"all" to explicit questionIndices');
   expect(options.run.agentState.step).toBe(7);
   expect(options.run.agentState.observations.slice(0, 5)).toEqual(observations);
   expect(options.run.agentState.observations.at(-1)).toMatchObject({ tool: 'check_question_revision', arguments: args,
@@ -391,14 +454,15 @@ test.each([
   { mode: 'build', courseScope: 'Copied task data', tools: [] },
   { action: 'unsupported_action', reply: 'Unknown operation.', clarification: [] },
   { action: 'revise_questions', questionIndices: [2] }
-])('task echoes or incomplete action identities remain saved failures without another automatic decision: %j', async value => {
+])('task echoes or incomplete action identities are diagnosed and corrected by the next decision: %j', async value => {
   const options = request('Revise question 2.', { current: revisionCurrent() });
-  const complete = jest.spyOn(llmService, 'streamCompletion').mockResolvedValue(response(value));
-  await expect(runAuthoringAgent(options)).rejects.toMatchObject({ code: 'AUTHORING_RESPONSE' });
-  options.run.errorCode = 'AUTHORING_RESPONSE';
-  expect(canResumeAuthoringAgent(options.run)).toBe(false);
-  expect(options.run.agentState).toMatchObject({ phase: 'model_saved', rawResponse: JSON.stringify(value), observations: [] });
-  expect(complete).toHaveBeenCalledTimes(1);
+  const complete = jest.spyOn(llmService, 'streamCompletion').mockResolvedValueOnce(response(value))
+    .mockResolvedValueOnce(response({ action: 'reply', reply: 'Which change should question 2 receive?', clarification: [] }));
+  expect(await runAuthoringAgent(options)).toMatchObject({ action: 'reply' });
+  expect(complete).toHaveBeenCalledTimes(2);
+  expect(options.run.agentState.observations).toEqual([expect.objectContaining({ tool: 'validate_final_decision',
+    result: expect.objectContaining({ ready: false }) })]);
+  expect(options.run.agentState.invalidFinalReceipts[0].rawResponse).toBe(JSON.stringify(value));
 });
 
 test('invalid final diagnostics consume the existing remaining budget and retain only three bounded raw receipts', async () => {
@@ -470,20 +534,12 @@ test('a completed decision can move to an explicitly retried run with the same i
   expect(complete).toHaveBeenCalledTimes(1);
 });
 
-test('build authorization handles mode choices, Chinese commands and explicit delays', () => {
-  expect(authorizesAgentBuild(session, 'How would we teach Newton?')).toBe(false);
-  expect(authorizesAgentBuild(session, '按这个方向出题')).toBe(true);
-  expect(authorizesAgentBuild(session, 'Create 5 questions.')).toBe(true);
-  expect(authorizesAgentBuild(session, "Don't include calculus; create 5 questions.")).toBe(true);
-  expect(authorizesAgentBuild(session, 'How can I create 5 questions?')).toBe(false);
-  expect(authorizesAgentBuild(session, '我想聊聊如何生成5道题。')).toBe(false);
-  expect(authorizesAgentBuild(session, 'Can you create 5 questions?')).toBe(true);
-  expect(authorizesAgentBuild(session, 'Do not create questions yet.')).toBe(false);
-  expect(authorizesAgentBuild(session, '不要生成题目，先讨论教学方法。')).toBe(false);
+test('build authorization follows the stage selector, not keywords in the message', () => {
+  expect(authorizesAgentBuild(session, 'Create 5 questions.')).toBe(false);
+  expect(authorizesAgentBuild(session, '按这个方向出题')).toBe(false);
+  expect(authorizesAgentBuild(session, 'Create 5 questions.', 'build')).toBe(true);
   expect(authorizesAgentBuild({ ...session, mode: 'build' }, 'First-year students.')).toBe(true);
-  expect(authorizesAgentBuild({ ...session, mode: 'build' }, '将总题数改为3道题。')).toBe(true);
-  expect(authorizesAgentBuild({ ...session, mode: 'build' }, '不要生成题目，先讨论教学方法。')).toBe(false);
-  expect(authorizesAgentBuild({ ...session, mode: 'build' }, 'Just discuss the teaching approach.')).toBe(false);
+  expect(authorizesAgentBuild({ ...session, mode: 'build' }, '不要生成题目，先讨论教学方法。')).toBe(true);
   expect(authorizesAgentBuild({ ...session, mode: 'build' }, 'Create 5 questions.', 'explore')).toBe(false);
   const prompt = buildAgentPrompt({ session, latestRequest: 'How can I teach this?', history: [], state: { step: 0, observations: [] } });
   expect(prompt).toContain('an objectives request stops at editable learning objectives');
@@ -500,14 +556,13 @@ test('a persisted build intent lets a count clarification continue through check
 });
 
 test.each([
-  { latest: '不要生成题目，先讨论教学方法。' },
   { latest: 'Create 5 questions.', mode: 'explore' }
-])('current exploration or deferral blocks a model build even after an earlier build request: $latest', async ({ latest, mode }) => {
+])('an explicit Explore stage blocks a model build even after an earlier build request: $latest', async ({ latest, mode }) => {
   const options = request(latest, { session: { ...session, mode: 'build', instructions: 'Create 5 questions.' } });
   options.run.input = { mode };
   const complete = jest.spyOn(llmService, 'streamCompletion').mockResolvedValue(response({ action: 'build_plan', reply: 'Prepare the plan.', clarification: [] }));
-  await expect(runAuthoringAgent(options)).rejects.toMatchObject({ code: 'AUTHORING_RESPONSE' });
-  expect(complete.mock.calls[0][0].prompt).toContain('"buildAuthorized":false');
+  expect(await runAuthoringAgent(options)).toMatchObject({ action: 'reply', reply: expect.stringContaining('nothing has been built') });
+  expect(joined(complete.mock.calls[0][0])).toContain('"buildAuthorized":false');
 });
 
 test('explicit recovery preserves a raw source receipt but never reintroduces its invalidated text into the model prompt', async () => {
@@ -523,7 +578,7 @@ test('explicit recovery preserves a raw source receipt but never reintroduces it
   const complete = jest.spyOn(llmService, 'streamCompletion').mockResolvedValue(response({ action: 'reply', reply: 'Read the updated source before discussing its details.', clarification: [] }));
   await runAuthoringAgent(options);
   expect(complete).toHaveBeenCalledTimes(1);
-  expect(complete.mock.calls[0][0].prompt).not.toContain('INVALIDATED_PRIVATE_SOURCE_TEXT');
+  expect(joined(complete.mock.calls[0][0])).not.toContain('INVALIDATED_PRIVATE_SOURCE_TEXT');
   expect(options.run.agentState.observations).toEqual([observation]);
 });
 
@@ -542,7 +597,7 @@ test('a two-page source can reach a checked build with only two reads instead of
   const materialId = '555555555555555555555555';
   const first = 'IMPORTANT_FACT_AT_END_OF_FIRST_PAGE'.padStart(6000, 'x');
   const second = 'SOURCE_END'.padStart(1220, 'y');
-  const options = request('Create 15 questions from the selected material.', {
+  const options = buildRequest('Create 15 questions from the selected material.', {
     session: { ...session, contextCourse: false, materialIds: [materialId] }
   });
   const readMaterial = jest.spyOn(Material, 'findOne').mockReturnValue({ select: () => ({ lean: async () => ({
@@ -552,7 +607,7 @@ test('a two-page source can reach a checked build with only two reads instead of
   const complete = jest.spyOn(llmService, 'streamCompletion')
     .mockResolvedValueOnce(response({ action: 'tool', tool: 'read_material', arguments: { materialId, offset: 6000 } }))
     .mockResolvedValueOnce(response({ action: 'tool', tool: 'check_requirements', arguments: {} }))
-    .mockImplementation(async ({ prompt }) => response(prompt.includes('IMPORTANT_FACT_AT_END_OF_FIRST_PAGE')
+    .mockImplementation(async call => response(joined(call).includes('IMPORTANT_FACT_AT_END_OF_FIRST_PAGE')
       ? { action: 'build_plan', reply: 'Prepare the source-grounded question plan.', clarification: [] }
       : { action: 'tool', tool: 'read_material', arguments: { materialId, offset: 0 } }));
   expect(await runAuthoringAgent(options)).toMatchObject({ action: 'build_plan' });
@@ -563,4 +618,54 @@ test('a two-page source can reach a checked build with only two reads instead of
   expect(finalPrompt).toContain('SOURCE_END');
   expect(finalPrompt.split('IMPORTANT_FACT_AT_END_OF_FIRST_PAGE').length - 1).toBe(1);
   expect(options.run.agentState.observations.filter(row => row.tool === 'read_material').map(row => row.result.text)).toEqual([first, second]);
+});
+
+test('an autonomous build proceeds with stated defaults instead of asking open choices or a count', async () => {
+  const autonomousWorkflow = { version: 1, target: 'questions', autoContinue: true, autonomous: true, authorization: { requestId: 'r', quote: 'Create questions' } };
+  const options = buildRequest('Create 3 questions or 5 questions.', { session: { workflow: autonomousWorkflow } });
+  const complete = jest.spyOn(llmService, 'streamCompletion').mockImplementation(async call => { const prompt = joined(call);
+    expect(prompt).toContain('"autonomousBuild":true');
+    expect(prompt).toContain('AUTONOMOUS BUILD');
+    return response({ action: 'build_plan', reply: 'Using 5 introductory questions.', clarification: [{ question: 'Which format?', options: ['MCQ', 'T/F'] }] });
+  });
+  expect(await runAuthoringAgent(options)).toMatchObject({ action: 'build_plan', clarification: [] });
+  expect(complete).toHaveBeenCalledTimes(1);
+});
+
+test('native function calls drive tools and the final decision with cacheable instructions', async () => {
+  const options = buildRequest('Create 3 easy questions.', { nativeTools: true });
+  const complete = jest.spyOn(llmService, 'streamCompletion')
+    .mockResolvedValueOnce({ content: '', toolCalls: [{ name: 'check_requirements', arguments: '{}' }] })
+    .mockResolvedValueOnce({ content: '', toolCalls: [{ name: 'finish', arguments: JSON.stringify({ action: 'build_plan', reply: 'Three easy questions.', clarification: [] }) }] });
+  expect(await runAuthoringAgent(options)).toMatchObject({ action: 'build_plan', reply: 'Three easy questions.' });
+  const first = complete.mock.calls[0][0];
+  expect(first).toMatchObject({ jsonMode: false, promptCacheKey: 'create-studio-agent-tools-v1' });
+  expect(first.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['read_material', 'check_requirements', 'finish']));
+  expect(first.instructions).toContain('Call exactly one function each step');
+  // The tool catalog is sent once as structured tools, not repeated in the text.
+  expect(first.prompt).not.toContain('"tools":');
+  expect(complete.mock.calls[1][0].instructions).toBe(first.instructions);
+  expect(options.run.agentState.observations.map(row => row.tool)).toEqual(['check_requirements']);
+});
+
+test('an endpoint without function tools falls back to the JSON protocol in the same decision', async () => {
+  const options = buildRequest('Create 3 easy questions.', { nativeTools: true });
+  const complete = jest.spyOn(llmService, 'streamCompletion')
+    .mockRejectedValueOnce(Object.assign(new Error('tools not supported'), { status: 400 }))
+    .mockResolvedValue(response({ action: 'build_plan', reply: 'Three easy questions.', clarification: [] }));
+  expect(await runAuthoringAgent(options)).toMatchObject({ action: 'build_plan' });
+  expect(complete.mock.calls[1][0]).toMatchObject({ jsonMode: true, promptCacheKey: 'create-studio-agent-json-v1' });
+  expect(complete.mock.calls[1][0].tools).toBeUndefined();
+});
+
+test('an exact repeated tool call is not executed again and the model is pointed at its result', async () => {
+  const options = buildRequest('Create 3 easy questions.', { nativeTools: true });
+  const complete = jest.spyOn(llmService, 'streamCompletion')
+    .mockResolvedValueOnce({ content: '', toolCalls: [{ name: 'check_requirements', arguments: '{}' }] })
+    .mockResolvedValueOnce({ content: '', toolCalls: [{ name: 'check_requirements', arguments: '{}' }] })
+    .mockResolvedValueOnce({ content: '', toolCalls: [{ name: 'finish', arguments: JSON.stringify({ action: 'build_plan', reply: 'Three easy questions.', clarification: [] }) }] });
+  expect(await runAuthoringAgent(options)).toMatchObject({ action: 'build_plan' });
+  expect(options.run.agentState.observations.filter(row => row.tool === 'check_requirements')).toHaveLength(1);
+  expect(complete.mock.calls[1][0].prompt).toContain('LATEST STEP THIS REQUEST: check_requirements');
+  expect(complete.mock.calls[2][0].prompt).toContain('You already called check_requirements');
 });

@@ -5,6 +5,9 @@ import { getAssistantQuestionTypes, ASSISTANT_LIMITS } from '../services/studioA
 import { createAssistantSession, listAssistantSessions, readAssistantSession, updateAssistantPlan,
   approveAssistantPlan, resumeAssistantSession, assistantPreviewDocument } from '../services/studioAssistantService.js';
 import { renderNativeH5PPreview } from '../services/h5pNativePreviewService.js';
+import { createMediaPreviewURLs } from '../services/h5pMediaMaterialization.js';
+import { documentContainsAudioRecorder, generatedPreviewContentSecurityPolicy } from '../services/h5pAudioRecorderPreviewPolicy.js';
+import { isSpeechH5PLibrary } from '../services/h5pSpeechSupport.js';
 
 const router = express.Router();
 router.use(authenticateToken);
@@ -30,9 +33,12 @@ router.post('/sessions/:id/approve', handle(async (req, res) => successResponse(
 router.post('/sessions/:id/resume', handle(async (req, res) => successResponse(res, { session: await resumeAssistantSession(req.user, req.params.id, req.body || {}) }, 'Explicit retry started.', 202)));
 router.get('/sessions/:id/preview', handle(async (req, res) => {
   const document = await assistantPreviewDocument(String(req.user.id), req.params.id);
-  const html = await renderNativeH5PPreview(document);
+  const html = await renderNativeH5PPreview(document, { mediaUrls: createMediaPreviewURLs(document,
+    { owner: String(req.user.id), quizId: document.packaging?.mediaQuizId }) });
+  const recording = documentContainsAudioRecorder(document);
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-  res.setHeader('Content-Security-Policy', "sandbox allow-scripts; default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self'");
+  res.setHeader('Permissions-Policy', recording || isSpeechH5PLibrary(document.library) ? 'microphone=*' : 'microphone=()');
+  res.setHeader('Content-Security-Policy', generatedPreviewContentSecurityPolicy(recording));
   res.type('html').send(html);
 }));
 export default router;

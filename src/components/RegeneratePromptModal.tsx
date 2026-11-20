@@ -15,6 +15,7 @@ interface RegeneratePromptModalProps {
     };
   };
   isLoading?: boolean;
+  recoveryMessage?: string;
   historyKey?: string; // Kept for backward compatibility but now uses shared history
   mode?: 'question' | 'learning-objective'; // Determines display text
 }
@@ -25,6 +26,7 @@ const RegeneratePromptModal = ({
   onRegenerate,
   question,
   isLoading = false,
+  recoveryMessage = '',
   historyKey = 'shared', // Now using shared history
   mode = 'question' // Default to 'question' for backward compatibility
 }: RegeneratePromptModalProps) => {
@@ -209,6 +211,7 @@ Return ONLY a valid JSON object with the required structure for ${question.type}
           )}
         </div>
 
+        {recoveryMessage && <p className="input-hint" role="alert">{recoveryMessage}</p>}
         <div className="modal-footer">
           <button className="btn btn-secondary" onClick={onClose}>
             Cancel

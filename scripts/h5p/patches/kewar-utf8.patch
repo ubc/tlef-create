@@ -1,0 +1,12 @@
+--- a/src/scripts/h5p-kewar-code.js
++++ b/src/scripts/h5p-kewar-code.js
+@@ -1,6 +1,9 @@
+ import Overlay from '@scripts/h5p-kewar-code-overlay';
+ import Util from '@services/util';
+ import qrcode from '@scripts/h5p-kewar-code-qrcode';
++
++// CREATE: preserve multilingual QR payloads using the bundled UTF-8 encoder.
++qrcode.stringToBytes = qrcode.stringToBytesFuncs['UTF-8'];
+ 
+ export default class KewArCode extends H5P.EventDispatcher {
+   /**

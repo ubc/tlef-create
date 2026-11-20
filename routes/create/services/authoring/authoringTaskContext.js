@@ -4,6 +4,7 @@ import Quiz from '../../models/Quiz.js';
 import LearningObjective from '../../models/LearningObjective.js';
 import { digest, fail, objectId } from './authoringContracts.js';
 import { isMaterialReady } from '../../utils/generationReadiness.js';
+import { authoringMaterialImageInventory, normalizeAuthoringMaterialImageInventory } from './authoringMaterialImageInventory.js';
 
 export const TASK_CONTEXT_LIMITS = { observations: 12, pending: 5, provenance: 4, summary: 400, excerpt: 800, characters: 12000 };
 const sourceTools = new Set(['list_materials', 'read_material', 'search_materials', 'read_objectives', 'select_materials', 'select_objectives']);
@@ -62,8 +63,11 @@ function summarizeObservation(observation, runId, index) {
   if (observation.tool === 'read_material') {
     const row = material(result.material, result.offset, result.offset + String(result.text || '').length);
     if (!row) return null;
+    const imageInventory = normalizeAuthoringMaterialImageInventory(result.imageInventory, row.id);
+    if (imageInventory) provenance.at(-1).imageInventoryDigest = digest(imageInventory);
     data = { material: row, offset: result.offset, end: result.offset + String(result.text || '').length,
-      totalCharacters: result.totalCharacters, excerpt: cut(result.text, TASK_CONTEXT_LIMITS.excerpt), nextOffset: result.nextOffset ?? null };
+      totalCharacters: result.totalCharacters, excerpt: cut(result.text, TASK_CONTEXT_LIMITS.excerpt), nextOffset: result.nextOffset ?? null,
+      ...(imageInventory ? { imageInventory } : {}) };
   } else if (observation.tool === 'search_materials') {
     data = { query: cut(observation.arguments?.query, 300), scannedMaterials: result.scannedMaterials,
       results: (result.results || []).slice(0, TASK_CONTEXT_LIMITS.provenance).flatMap(row => {
@@ -149,7 +153,7 @@ export async function loadAuthoringTaskContext(session, { userId, latestRequest 
   const objectiveIds = distinctIds([...refs.filter(ref => ref.kind === 'objective').map(ref => ref.id), ...(source.selectedObjectiveIds || [])], 56);
   const [materials, quizzes] = await Promise.all([
     materialIds.length ? Material.find({ _id: { $in: materialIds }, folder: session.courseId, uploadedBy: userId,
-      ...(session.contextCourse === true ? {} : { $and: [{ _id: { $in: (session.materialIds || []).map(String) } }] }) }).select('name updatedAt checksum processingStatus processingMetadata').lean() : [],
+      ...(session.contextCourse === true ? {} : { $and: [{ _id: { $in: (session.materialIds || []).map(String) } }] }) }).select('name type updatedAt checksum processingStatus processingMetadata images imageExtraction').lean() : [],
     objectiveIds.length ? Quiz.find({ folder: session.courseId, createdBy: userId }).select('learningObjectives').lean() : []
   ]);
   const clauses = quizzes.flatMap(quiz => (quiz.learningObjectives || []).filter(id => objectiveIds.includes(String(id)))
@@ -160,11 +164,18 @@ export async function loadAuthoringTaskContext(session, { userId, latestRequest 
   const valid = ref => {
     const row = (ref.kind === 'material' ? materialMap : ref.kind === 'objective' ? objectiveMap : new Map()).get(String(ref.id));
     return row && ref.sourceVersion && authoringSourceVersion(row) === ref.sourceVersion
+      && (!ref.imageInventoryDigest || ref.kind === 'material'
+        && digest(authoringMaterialImageInventory(row)) === ref.imageInventoryDigest)
       && (ref.kind !== 'objective' || String(row.quiz) === String(ref.quizId));
   };
   empty.observations = observations.filter(row => row.scopeHash === empty.scopeHash && row.provenance?.length
-    && row.provenance.length <= TASK_CONTEXT_LIMITS.provenance && row.provenance.every(valid)).map(row => ({
-    ...row, summary: cut(row.summary, TASK_CONTEXT_LIMITS.summary) }));
+    && row.provenance.length <= TASK_CONTEXT_LIMITS.provenance && row.provenance.every(valid)
+    && (!row.data?.imageInventory || row.tool === 'read_material'
+      && digest(normalizeAuthoringMaterialImageInventory(row.data.imageInventory, row.data.material?.id))
+        === digest(authoringMaterialImageInventory(materialMap.get(String(row.data.material?.id)))))).map(row => ({
+    ...row, summary: cut(row.summary, TASK_CONTEXT_LIMITS.summary),
+    ...(row.data?.imageInventory ? { data: { ...row.data,
+      imageInventory: normalizeAuthoringMaterialImageInventory(row.data.imageInventory, row.data.material?.id) } } : {}) }));
   empty.pending = empty.observations.map(pendingCheck).filter(Boolean);
   empty.selectedMaterialIds = distinctIds(source.selectedMaterialIds, 20).filter(id => materialMap.has(id));
   empty.selectedObjectiveIds = distinctIds(source.selectedObjectiveIds, 8).filter(id => objectiveMap.has(id));

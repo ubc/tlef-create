@@ -147,6 +147,11 @@ export default function SourceReferencePreviewModal({
                 />
               </div>
             )}
+            {!isMaterialPreview && reference.materialImageId && reference.materialId && <figure className="source-preview-image">
+              <img src={materialsApi.getImageUrl(reference.materialId, reference.materialImageId)}
+                alt="Cited image from the uploaded material" style={{ maxWidth: '100%', maxHeight: 560, objectFit: 'contain' }} />
+              <figcaption>Image evidence from this material{reference.pageNumber ? ` · page ${reference.pageNumber}` : ''}</figcaption>
+            </figure>}
             {!isMaterialPreview && <aside className="source-preview-evidence">
               <div className="source-preview-location">
                 <strong>Cited passage</strong>

@@ -1,4 +1,5 @@
 import express from 'express';
+import { isOwnedMediaActivityType } from '../services/ownedMediaActivityContracts.js';
 import GenerationPlan from '../models/GenerationPlan.js';
 import Quiz from '../models/Quiz.js';
 import LearningObjective from '../models/LearningObjective.js';
@@ -15,6 +16,7 @@ import { HTTP_STATUS, PEDAGOGICAL_APPROACHES, QUESTION_TYPES } from '../config/c
 import llmService from '../services/llmService.js';
 import sseService from '../services/sseService.js';
 import coursePromptService from '../services/coursePromptService.js';
+import { blueprintTypeConstraints } from '../services/blueprintTypeConstraints.js';
 import { classifyAIError } from '../utils/aiErrorUtils.js';
 import {
   completeBlueprintWithRetry,
@@ -96,7 +98,7 @@ function buildCompactPlanningHistory(existingQuestions = []) {
  * Generate AI-powered question distribution plan
  */
 router.post('/generate-ai', authenticateToken, asyncHandler(async (req, res) => {
-  const { quizId, totalQuestions, approach, additionalInstructions, sessionId } = req.body;
+  const { quizId, totalQuestions, approach, additionalInstructions, sessionId, targetFormat } = req.body;
   const userId = req.user.id;
   if (sessionId) sseService.claimSession(sessionId, userId);
   const progressQuestionId = 'quiz-blueprint';
@@ -124,7 +126,6 @@ router.post('/generate-ai', authenticateToken, asyncHandler(async (req, res) => 
   if (!['support', 'assess', 'gamify'].includes(approach)) {
     return errorResponse(res, 'Invalid approach. Must be: support, assess, or gamify', 'VALIDATION_ERROR', HTTP_STATUS.BAD_REQUEST);
   }
-
   // Verify quiz exists and user owns it
   const quiz = await Quiz.findOne({ _id: quizId, createdBy: userId })
     .populate('learningObjectives')
@@ -216,9 +217,13 @@ router.post('/generate-ai', authenticateToken, asyncHandler(async (req, res) => 
       userOverride?.customQuestionTypeRules ||
       systemTemplate.questionTypeRules;
 
+    const typeConstraints = blueprintTypeConstraints({ targetFormat, approach,
+      allowedTypes: resolvedRules?.allowedTypes,
+      customRules: Boolean(courseOverride?.customQuestionTypeRules || userOverride?.customQuestionTypeRules) });
+
     const questionBudget = buildQuestionBudget(quiz.learningObjectives, {
       approach,
-      requestedTotal: requestedTotalQuestions,
+      requestedTotal: requestedTotalQuestions ?? (targetFormat === 'standalone' && quiz.learningObjectives.length === 1 ? 1 : null),
       maxQuestions
     });
     const effectiveTotalQuestions = questionBudget.total;
@@ -290,6 +295,7 @@ router.post('/generate-ai', authenticateToken, asyncHandler(async (req, res) => 
       .replaceAll('{{totalQuestions}}', String(totalQuestionInstruction))
       .replace('{{innerPrompt}}', innerPrompt);
 
+    if (typeConstraints) prompt += `\n\n${typeConstraints.instruction}`;
     prompt += `\n\nBLUEPRINT METADATA REQUIREMENTS:
 At the beginning of the JSON response, include "generationSummary" as an array of 3-6 short, instructor-facing statements that explain the visible blueprint decisions. Summarize coverage, question-type mix, Bloom/difficulty balance, and use of subpoints or history. Do not include private chain-of-thought or hidden reasoning.
 
@@ -459,7 +465,7 @@ Return ONLY this JSON shape:
     // Step 4: Validate each item
     const validTypes = Object.values(QUESTION_TYPES);
     const rules = resolvedRules;
-    const allowedTypes = rules?.allowedTypes || validTypes;
+    const allowedTypes = typeConstraints?.types || rules?.allowedTypes || validTypes;
     const maxPerLO = rules?.maxPerLO || new Map();
 
     let totalCount = 0;
@@ -478,9 +484,17 @@ Return ONLY this JSON shape:
         ? item.rationale.trim().slice(0, 1000)
         : `Uses ${item.type} to support the ${approach} teaching purpose for this learning objective.`;
 
+      if (isOwnedMediaActivityType(item.type) || item.nativeTemplateVersionId !== undefined) {
+        return errorResponse(res, 'Template-based activities require a teacher-selected saved media template. Use Manual Mode to select the activity type and its saved template, then generate questions.', 'VALIDATION_ERROR', HTTP_STATUS.BAD_REQUEST);
+      }
+
       // Check if type is valid
       if (!validTypes.includes(item.type)) {
         return errorResponse(res, `Invalid question type: ${item.type}`, 'VALIDATION_ERROR', HTTP_STATUS.BAD_REQUEST);
+      }
+
+      if (typeConstraints && !typeConstraints.types.includes(item.type)) {
+        return errorResponse(res, `The AI Blueprint returned ${item.type}, which is incompatible with the selected layout or type rules. Retry the plan or edit it in Manual Mode.`, 'VALIDATION_ERROR', HTTP_STATUS.BAD_REQUEST);
       }
 
       // Check if type is allowed by template rules
@@ -600,7 +614,9 @@ Return ONLY this JSON shape:
     return successResponse(res, planData, 'AI plan generated successfully', HTTP_STATUS.OK);
 
   } catch (error) {
-    const classified = error.code === 'PLAN_BUDGET_ERROR'
+    const classified = error.code === 'VALIDATION_ERROR'
+      ? { errorCode: error.code, errorStage: 'preflight', statusCode: HTTP_STATUS.BAD_REQUEST, userMessage: error.message }
+      : error.code === 'PLAN_BUDGET_ERROR'
       ? {
           errorCode: 'PLAN_BUDGET_ERROR',
           errorStage: 'budget',

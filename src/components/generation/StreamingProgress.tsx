@@ -4,9 +4,10 @@ import { StreamingState } from './generationTypes';
 interface StreamingProgressProps {
   streamingState: StreamingState;
   connectionStatus: string;
+  mode?: 'append' | 'replace';
 }
 
-const StreamingProgress = ({ streamingState, connectionStatus }: StreamingProgressProps) => {
+const StreamingProgress = ({ streamingState, connectionStatus, mode }: StreamingProgressProps) => {
   const readyCount = streamingState.readyCount ?? streamingState.completedQuestions.length;
   return (
     <div className="streaming-phase">
@@ -17,7 +18,10 @@ const StreamingProgress = ({ streamingState, connectionStatus }: StreamingProgre
             Generating Questions in Real-time
           </h3>
           <p className="card-description">
-            Your saved questions remain available while this batch is prepared. All new questions are published together after the whole batch succeeds. You can leave this tab or refresh; CREATE will recover the task.
+            Your saved questions remain available while this batch is prepared.{' '}
+            {mode === 'replace' ? 'The saved list is replaced only after every question passes its checks. '
+              : mode === 'append' ? 'Questions that pass their checks are added when the batch finishes. ' : ''}
+            You can leave this tab or refresh and CREATE will recover the task.
           </p>
         </div>
 

@@ -1,3 +1,5 @@
+import ActivityTypeCard from './ActivityTypeCard';
+import { ownedMediaTypeForLibrary } from '../../constants/ownedMediaActivityTypes';
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowRight, Check, Copy, FileQuestion, Layers3, Loader2, MessageCircle, Plus, RefreshCw, Search, Send, Upload, Wand2 } from 'lucide-react';
@@ -22,6 +24,9 @@ interface Props {
   currentContent?: H5PStudioContent;
   onGenerated: (content: H5PStudioContent) => void;
   onBusyChange: (busy: boolean) => void;
+  onOpenAuthoring?: () => void;
+  onOpenTemplateAuthoring?: (content: H5PStudioContent) => void;
+  templateAuthoringBusy?: boolean;
   onBuildCourseQuestions?: (brief: { courseId: string; quizId: string; materialIds: string[]; instructions: string }) => void;
 }
 
@@ -46,27 +51,7 @@ const requestError = (operation: string, error: unknown) => {
   return `${operation}: ${details || message}`;
 };
 
-function ActivityPreview({ type }: { type: H5PStudioActivityType }) {
-  const name = type.machineName.replace('H5P.', '');
-  const rows = [0, 1, 2];
-  const sketch = name.includes('Crossword')
-    ? rows.map(row => [0, 1, 2, 3].map(col => <rect key={`${row}-${col}`} x={52 + col * 16} y={30 + row * 16} width="13" height="13" rx="1" fill={(row + col) % 3 ? 'var(--studio-surface)' : 'var(--studio-ink)'} stroke="var(--studio-muted)" />))
-    : name.includes('Chart') ? <><path d="M28 75h113M28 75V31" fill="none" stroke="var(--studio-muted)" strokeWidth="2" /><rect x="43" y="51" width="17" height="24" rx="2" fill="var(--studio-line-strong)" /><rect x="73" y="40" width="17" height="35" rx="2" fill="var(--studio-ink)" /><rect x="103" y="29" width="17" height="46" rx="2" fill="var(--studio-line-strong)" /></>
-      : name.includes('Timeline') ? <><path d="M24 56h120" stroke="var(--studio-muted)" strokeWidth="3" />{[42, 82, 122].map((x, index) => <g key={x}><circle cx={x} cy="56" r="6" fill={index === 1 ? 'var(--studio-ink)' : 'var(--studio-surface)'} stroke="var(--studio-muted)" strokeWidth="2" /><path d={`M${x - 10} ${index === 1 ? 38 : 73}h20`} stroke="var(--studio-muted)" strokeWidth="3" strokeLinecap="round" /></g>)}</>
-        : name.includes('Documentation') ? <><rect x="36" y="25" width="96" height="55" rx="3" fill="var(--studio-soft)" stroke="var(--studio-muted)" /><path d="M48 39h54M48 49h70M48 59h38" stroke="var(--studio-muted)" strokeWidth="3" strokeLinecap="round" /><rect x="48" y="68" width="70" height="6" rx="2" fill="var(--studio-line)" /></>
-          : name.includes('Branching') ? <><circle cx="48" cy="36" r="9" fill="var(--studio-ink)" /><circle cx="105" cy="35" r="8" fill="var(--studio-surface)" stroke="var(--studio-muted)" strokeWidth="2" /><circle cx="105" cy="71" r="8" fill="var(--studio-surface)" stroke="var(--studio-muted)" strokeWidth="2" /><path d="M57 36h25l14 0M58 40l25 30h13" fill="none" stroke="var(--studio-muted)" strokeWidth="2" /></>
-            : name.includes('Dialog') || name.includes('Flash') ? <><rect x="36" y="30" width="90" height="50" rx="5" fill="var(--studio-soft)" stroke="var(--studio-muted)" /><path d="M51 47h58M51 58h40" stroke="var(--studio-muted)" strokeWidth="3" strokeLinecap="round" /></>
-              : name.includes('Blanks') || name.includes('DragText') || name.includes('MarkTheWords') ? <><path d="M20 37h124M20 56h44m50 0h30M20 75h80" stroke="var(--studio-muted)" strokeWidth="4" strokeLinecap="round" /><rect x="70" y="48" width="38" height="15" rx="4" fill="var(--studio-line)" stroke="var(--studio-muted)" /></>
-                : name.includes('TrueFalse') ? <><rect x="25" y="39" width="53" height="31" rx="5" fill="var(--studio-line)" stroke="var(--studio-muted)" /><rect x="90" y="39" width="53" height="31" rx="5" fill="var(--studio-ink)" /><path d="M41 55h20M107 55h20" stroke="var(--studio-surface)" strokeWidth="3" strokeLinecap="round" /></>
-                  : rows.map((row, index) => <g key={row}><circle cx="24" cy={37 + row * 19} r="5" fill={index === 1 ? 'var(--studio-ink)' : 'var(--studio-surface)'} stroke="var(--studio-muted)" /><path d={`M38 ${37 + row * 19}h${index === 2 ? 60 : 99}`} stroke="var(--studio-muted)" strokeWidth="4" strokeLinecap="round" /></g>);
-  return <svg viewBox="0 0 168 96" className="studio-type-preview" aria-hidden="true" focusable="false">
-    <rect x="1" y="1" width="166" height="94" rx="8" fill="var(--studio-surface)" stroke="var(--studio-line)" />
-    <path d="M16 18h82" stroke="var(--studio-muted)" strokeWidth="4" strokeLinecap="round" />
-    {sketch}
-  </svg>;
-}
-
-export default function StudioAIComposer({ contents, embedded = false, active = true, quizId, courseId: initialCourseId, ownerId = '', currentContent, onGenerated, onBusyChange, onBuildCourseQuestions }: Props) {
+export default function StudioAIComposer({ contents, embedded = false, active = true, quizId, courseId: initialCourseId, ownerId = '', currentContent, onGenerated, onBusyChange, onBuildCourseQuestions, onOpenAuthoring, onOpenTemplateAuthoring, templateAuthoringBusy = false }: Props) {
   const briefKey = studioBriefKey(ownerId, quizId, currentContent?.contentId);
   const [restored] = useState(() => readStudioBrief(briefKey, {
     ...emptyStudioBrief,
@@ -127,10 +112,17 @@ export default function StudioAIComposer({ contents, embedded = false, active = 
   const openDraftRef = useRef(openDraft);
   openDraftRef.current = openDraft;
   const selected = types.find(type => type.library === library);
+  const iframeRequiresChat = kind === 'single' && library.trim().split(/\s+/u)[0] === 'H5P.IFrameEmbed'
+    || kind === 'collection' && questionPlan.some(row => row.questionType === 'iframe-embed');
+  const audioRequiresChat = kind === 'single' && library.trim().split(/\s+/u)[0] === 'H5P.Audio'
+    || kind === 'collection' && questionPlan.some(row => row.questionType === 'audio');
+  const arRequiresChat = kind === 'single' && library.trim().split(/\s+/u)[0] === 'H5P.ARScavenger'
+    || kind === 'collection' && questionPlan.some(row => row.questionType === 'ar-scavenger');
+  const requiresChat = audioRequiresChat || iframeRequiresChat || arRequiresChat;
   const currentLibrary = currentContent?.mainLibrary;
   const collectionLibrary = types.find(type => type.machineName === collectionLibraries[layout] && type.mode === 'generate')?.library || '';
   const availableQuestionTypes = useMemo(() => getQuestionTypesForTarget(layout as H5PPackageFormat).filter(option =>
-    types.some(type => type.mode === 'generate' && type.questionTypes?.some(info => info.type === option.value && info.containers.includes(layout)))), [layout, types]);
+    !['audio', 'iframe-embed', 'ar-scavenger'].includes(option.value) && types.some(type => type.mode === 'generate' && type.questionTypes?.some(info => info.type === option.value && info.containers.includes(layout)))), [layout, types]);
   useEffect(() => {
     if (loading || !types.length) return;
     setSelectedQuestionTypes(previous => {
@@ -138,7 +130,7 @@ export default function StudioAIComposer({ contents, embedded = false, active = 
       return valid.length === previous.length ? previous : valid;
     });
   }, [availableQuestionTypes, loading, types]);
-  const templates = contents.filter(content => content.mainLibrary === selected?.machineName);
+  const templates = contents.filter(content => arRequiresChat ? ownedMediaTypeForLibrary(content.mainLibrary || '') === 'ar-scavenger' : content.mainLibrary === selected?.machineName);
   const validTemplateContentId = templates.some(content => content.contentId === templateContentId) ? templateContentId : '';
   const filtered = useMemo(() => types.filter(type => type.category !== 'Lessons & collections' && `${type.title} ${type.category}`.toLowerCase().includes(query.toLowerCase())), [types, query]);
 
@@ -337,7 +329,7 @@ export default function StudioAIComposer({ contents, embedded = false, active = 
 
   const generate = async () => {
     const targetLibrary = kind === 'single' ? library : collectionLibrary;
-    if (!targetLibrary || generating || (kind !== 'single' && !questionPlan.length)) return;
+    if (requiresChat || !targetLibrary || generating || (kind !== 'single' && !questionPlan.length)) return;
     setGenerating(true);
     onBusyChange(true);
     setError('');
@@ -385,11 +377,11 @@ export default function StudioAIComposer({ contents, embedded = false, active = 
     && questionPlan.every(row => Number.isInteger(Number(row.count)) && Number(row.count) >= 1
       && allowedPlanTypes.some(option => option.value === row.questionType)));
   const feasibilityError = studioRequestFeasibility(kind === 'single' ? library : collectionLibrary, effectiveInstructions);
-  const canGenerate = instructionsReady && !feasibilityError && sourceReady && planValid &&
+  const canGenerate = !requiresChat && instructionsReady && !feasibilityError && sourceReady && planValid &&
     (kind === 'single' ? !!selected && selected.mode !== 'unavailable' && (selected.mode !== 'template' || !!validTemplateContentId) : !!collectionLibrary);
   const nextSteps = [
     ...(kind === 'single' && !selected ? ['Choose an available activity type.'] : []),
-    ...(kind === 'single' && selected?.mode === 'template' && !validTemplateContentId ? ['Choose or prepare a saved media template.'] : []),
+    ...(kind === 'single' && (arRequiresChat || !requiresChat && selected?.mode === 'template') && !validTemplateContentId ? ['Choose or prepare a saved media template.'] : []),
     ...(kind === 'collection' && !collectionLibrary ? ['Choose an available collection layout.'] : []),
     ...(sourceMode === 'course' && !courseId ? ['Choose or create a course.'] : []),
     ...(sourceMode === 'course' && courseId && !sourceQuizId ? ['Choose or create a Learning Object.'] : []),
@@ -404,7 +396,7 @@ export default function StudioAIComposer({ contents, embedded = false, active = 
     <section className={`studio-ai-composer${embedded ? ' is-embedded' : ''}`} aria-label="Create with AI workspace">
       {!embedded && <><span className="h5p-studio-eyebrow">AI activity builder</span><h2>Create with AI</h2></>}
       <p>Choose a format, describe your goal, optionally add course evidence, then review the plan before generating.</p>
-      {loading ? <p role="status"><Loader2 className="spin" size={16} /> Checking installed H5P types…</p> : <fieldset disabled={generating || preparing}>
+      {loading ? <p role="status"><Loader2 className="spin" size={16} /> Checking installed H5P types…</p> : <fieldset disabled={generating || preparing || templateAuthoringBusy}>
         <legend className="sr-only">AI activity settings</legend>
         <section className="studio-create-step">
           <h3><span>1</span> What are you creating?</h3>
@@ -434,18 +426,30 @@ export default function StudioAIComposer({ contents, embedded = false, active = 
           <div className="studio-type-grid" role="group" aria-label="Activity type cards">{typeCards.map((type, index) => {
             const option = kind === 'single' ? null : availableQuestionTypes[index];
             const active = kind === 'single' ? library === type.library : selectedQuestionTypes.includes(option!.value);
-            return <button key={`${type.library}:${option?.value || ''}`} type="button" className="studio-type-card" aria-pressed={active} disabled={kind === 'collection' && !active && selectedQuestionTypes.length >= 8} onClick={() => { if (kind === 'single') { setLibrary(type.library); setTemplateContentId(''); } else { setSelectedQuestionTypes(previous => active ? previous.filter(value => value !== option!.value) : previous.length < 8 ? [...previous, option!.value] : previous); setQuestionPlan([]); } }}>
-              <ActivityPreview type={type} /><strong>{option?.label || type.title}</strong><small>{type.mode === 'unavailable' ? 'Unavailable' : type.mode === 'template' ? 'Saved media template required' : type.category}</small>
-            </button>;
+            return <ActivityTypeCard
+              key={`${type.library}:${option?.value || ''}`}
+              illustration={type.machineName}
+              title={option?.label || type.title}
+              description={type.mode === 'unavailable' ? 'Unavailable' : type.mode === 'template' ? 'Saved media template required' : type.category}
+              selected={active}
+              disabled={kind === 'collection' && !active && selectedQuestionTypes.length >= 8}
+              onSelect={() => {
+                if (kind === 'single') { setLibrary(type.library); setTemplateContentId(''); }
+                else {
+                  setSelectedQuestionTypes(previous => active ? previous.filter(value => value !== option!.value) : previous.length < 8 ? [...previous, option!.value] : previous);
+                  setQuestionPlan([]);
+                }
+              }}
+            />;
           })}</div>
           {typeCards.length === 0 && <p>No compatible types found for this layout or search.</p>}
           {kind === 'collection' && <p role="status">{selectedQuestionTypes.length ? `${selectedQuestionTypes.length} type${selectedQuestionTypes.length === 1 ? '' : 's'} selected. AI will propose the quantity for each.` : 'No types selected. AI will choose compatible types and quantities.'}</p>}
           {kind === 'single' && selected && <div className="studio-ai-guidance" role="status"><strong>{selected.title} · {selected.version}</strong><p>{selected.guidance}</p></div>}
-          {kind === 'single' && selected && selected.mode !== 'unavailable' && (selected.mode === 'template' || templates.length > 0) && <div className="studio-template-picker">
-            <label htmlFor="studio-template">{selected.mode === 'template' ? 'Saved template (required)' : 'Start from a saved activity (optional)'}</label>
-            <select id="studio-template" value={validTemplateContentId} onChange={event => setTemplateContentId(event.target.value)}><option value="">{selected.mode === 'template' ? 'Choose a saved template' : 'Create a new activity'}</option>{templates.map(content => <option key={content.contentId} value={content.contentId}>{content.title}</option>)}</select>
+          {kind === 'single' && (!requiresChat || arRequiresChat) && selected && selected.mode !== 'unavailable' && (arRequiresChat || selected.mode === 'template' || templates.length > 0) && <div className="studio-template-picker">
+            <label htmlFor="studio-template">{arRequiresChat || selected.mode === 'template' ? 'Saved template (required)' : 'Start from a saved activity (optional)'}</label>
+            <select id="studio-template" value={validTemplateContentId} onChange={event => setTemplateContentId(event.target.value)}><option value="">{arRequiresChat || selected.mode === 'template' ? 'Choose a saved template' : 'Create a new activity'}</option>{templates.map(content => <option key={content.contentId} value={content.contentId}>{content.title}</option>)}</select>
             <p>AI keeps the template’s real media and creates a separate draft.</p>
-            {selected.mode === 'template' && !templates.length && <button type="button" className="btn btn-outline" onClick={prepare}>Prepare a template in the editor <ArrowRight size={16} /></button>}
+            {!arRequiresChat && selected.mode === 'template' && !templates.length && <button type="button" className="btn btn-outline" onClick={prepare}>Prepare a template in the editor <ArrowRight size={16} /></button>}
           </div>}
         </section>
 
@@ -490,7 +494,7 @@ export default function StudioAIComposer({ contents, embedded = false, active = 
             {!planValid && <p role="alert">Include every selected type once, use compatible types, and keep the total at 1–8 questions.</p>}
           </>}
         </section>}
-        <footer className="studio-ai-footer"><p><strong>Next: review in the official editor.</strong> Check factual accuracy, answers, layout and accessibility before sharing.</p><button type="button" className="btn btn-primary" onClick={() => void generate()} disabled={!canGenerate || !!sourceBusy || planBusy}><Wand2 size={17} /> Generate AI draft</button></footer>
+        <footer className="studio-ai-footer">{arRequiresChat ? <><p>Choose your saved AR Scavenger template, then open its AI chat to revise the existing enabled reading. Markers, models, media, child questions and answers remain protected. No generic temporary draft is generated. Your Quick activity brief stays saved here; select materials and confirm the revision in the chat.</p><button type="button" className="btn btn-primary" onClick={() => { const template = templates.find(item => item.contentId === validTemplateContentId); if (template) onOpenTemplateAuthoring?.(template); }} disabled={!onOpenTemplateAuthoring || !validTemplateContentId || generating || !!sourceBusy}>Open AR template in AI chat <ArrowRight size={16} /></button></> : requiresChat ? <><p>{iframeRequiresChat ? 'Create IFrame Embed in AI chat so its complete reading is reviewed and saved as a local text document. Confirm the IFrame Embed target and select its materials there. Your Quick activity brief stays saved here.' : 'Create Audio in AI chat so its complete narration is reviewed and its generated audio is saved. Confirm the Audio target and select its materials there. Your Quick activity brief stays saved here.'}</p><button type="button" className="btn btn-primary" onClick={() => onOpenAuthoring?.()} disabled={!onOpenAuthoring || generating || !!sourceBusy}>Open AI chat <ArrowRight size={16} /></button></> : <><p><strong>Next: review in the official editor.</strong> Check factual accuracy, answers, layout and accessibility before sharing.</p><button type="button" className="btn btn-primary" onClick={() => void generate()} disabled={!canGenerate || !!sourceBusy || planBusy}><Wand2 size={17} /> Generate AI draft</button></>}</footer>
         {!!nextSteps.length && <div className="studio-next-steps" role="status"><strong>To continue:</strong><ul>{nextSteps.map(step => <li key={step}>{step}</li>)}</ul></div>}
       </fieldset>}
       {generating && <p className="studio-ai-progress" role="status"><Loader2 className="spin" size={20} /> Generating and validating your draft. You can refresh and return to Create with AI to recover this request. A server restart may interrupt it; CREATE never retries paid generation automatically.</p>}

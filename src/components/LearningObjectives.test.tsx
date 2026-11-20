@@ -1,6 +1,6 @@
 // src/components/LearningObjectives.test.tsx
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Provider } from 'react-redux';
 import { configureStore } from '@reduxjs/toolkit';
 import LearningObjectives from './LearningObjectives';
@@ -12,6 +12,9 @@ import quizSlice from '../store/slices/quizSlice';
 import { pubsubService, PUBSUB_EVENTS } from '../services/pubsubService';
 import { objectivesApi, questionsApi, quizApi, type LearningObjective, type Question } from '../services/api';
 import { completeOnboardingStep, ONBOARDING_STORAGE_KEY, readOnboardingState } from '../utils/onboarding';
+import { useSSE } from '../hooks/useSSE';
+
+vi.mock('../hooks/useSSE', () => ({ useSSE: vi.fn() }));
 
 const dialogMocks = vi.hoisted(() => ({
   showAlert: vi.fn(),
@@ -74,6 +77,83 @@ describe('LearningObjectives Component - Redux State Subscription', () => {
     window.localStorage.removeItem(ONBOARDING_STORAGE_KEY);
   });
 
+  it('fills objective cards from streamed fields, handles repair, and shows the saved result', async () => {
+    const getObjectives = vi.spyOn(objectivesApi, 'getObjectives').mockResolvedValue({ objectives: [] });
+    let resolveGeneration!: (value: { objectives: LearningObjective[] }) => void;
+    const generate = vi.spyOn(objectivesApi, 'generateObjectives').mockReturnValue(new Promise(resolve => {
+      resolveGeneration = resolve;
+    }));
+
+    try {
+      render(
+        <Provider store={store}>
+          <LearningObjectives {...defaultProps} objectives={[]} />
+        </Provider>
+      );
+
+      const generateButton = screen.getByRole('button', { name: 'Generate Complete Learning Objectives' });
+      await waitFor(() => expect(generateButton).toBeEnabled());
+      fireEvent.click(generateButton);
+
+      const draftList = await screen.findByRole('region', { name: 'Learning objectives draft' });
+      expect(screen.getByText('Preparing generation…')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Add Manually' })).not.toBeInTheDocument();
+
+      const stream = vi.mocked(useSSE).mock.lastCall?.[1];
+      const sendProgress = (status: string) => act(() => stream?.onQuestionProgress?.('learning-objectives', {
+        questionId: 'learning-objectives',
+        type: 'learning-objectives',
+        status
+      }));
+      sendProgress('inventory-started');
+      expect(screen.getByText('Reading assigned materials…')).toBeInTheDocument();
+      sendProgress('inventory-complete');
+      expect(screen.getByText('Organizing teaching topics…')).toBeInTheDocument();
+      sendProgress('draft-started');
+      expect(screen.getByText('Drafting learning objectives…')).toBeInTheDocument();
+
+      act(() => stream?.onTextChunk?.('learning-objectives', '{"objectives":[{"title":"Source concepts","text":"Explain'));
+      expect(screen.getByRole('heading', { name: 'Source concepts' })).toBeInTheDocument();
+      expect(screen.queryByText('Explain')).not.toBeInTheDocument();
+      act(() => stream?.onTextChunk?.('learning-objectives', ' the source concepts","subpoints":["Name one example",'));
+      expect(screen.getByText('Explain the source concepts')).toBeInTheDocument();
+      expect(screen.getByText('Name one example')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Edit learning objective 1' })).not.toBeInTheDocument();
+      act(() => stream?.onTextChunk?.('learning-objectives', '"Compare two examples"]},{"title":"Apply the concepts"'));
+      expect(screen.getByRole('heading', { name: 'Apply the concepts' })).toBeInTheDocument();
+
+      act(() => {
+        stream?.onQuestionProgress?.('learning-objectives', {
+          questionId: 'learning-objectives',
+          type: 'learning-objectives',
+          status: 'repair-started'
+        });
+        stream?.onTextReset?.('learning-objectives', { reason: 'coverage-repair' });
+      });
+      expect(screen.getByText('Revising the draft for source coverage…')).toBeInTheDocument();
+      expect(screen.queryByText('Name one example')).not.toBeInTheDocument();
+      act(() => stream?.onTextChunk?.('learning-objectives', '{"objectives":[{"title":"Revised objective"}]}'));
+      expect(screen.getByRole('heading', { name: 'Revised objective' })).toBeInTheDocument();
+
+      await act(async () => resolveGeneration({
+        objectives: [{
+          _id: 'lo-1',
+          text: 'Explain the source concepts',
+          order: 0,
+          generationMetadata: { isAIGenerated: true }
+        }] as LearningObjective[]
+      }));
+
+      expect(await screen.findByText('Explain the source concepts')).toBeInTheDocument();
+      expect(draftList).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Edit learning objective 1' })).toBeEnabled();
+      expect(vi.mocked(useSSE).mock.lastCall?.[0]).toBeNull();
+    } finally {
+      generate.mockRestore();
+      getObjectives.mockRestore();
+    }
+  });
+
   afterEach(() => {
     // Clean up after each test
     vi.clearAllMocks();
@@ -99,6 +179,59 @@ describe('LearningObjectives Component - Redux State Subscription', () => {
     expect(screen.getByText('An assigned material could not be processed')).toBeInTheDocument();
     expect(screen.getByText(/Failed to embed any chunks/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Generate Complete Learning Objectives' })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add Manually' }));
+    expect(screen.getByRole('checkbox', { name: /Use AI to add subpoints/ })).toBeDisabled();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Learning objectives to add' }), {
+      target: { value: 'Explain the key concepts' }
+    });
+    expect(screen.getByRole('button', { name: 'Add Objective' })).toBeEnabled();
+  });
+
+  it('keeps AI instructions and manual objectives separate in the shared form', async () => {
+    const getObjectives = vi.spyOn(objectivesApi, 'getObjectives').mockResolvedValue({ objectives: [] });
+    const save = vi.spyOn(objectivesApi, 'saveObjectives').mockResolvedValue({
+      objectives: [
+        { _id: 'lo-1', text: 'Explain the key concepts', order: 0 },
+        { _id: 'lo-2', text: 'Apply them to a new example', order: 1 }
+      ] as LearningObjective[]
+    });
+
+    try {
+      render(
+        <Provider store={store}>
+          <LearningObjectives {...defaultProps} objectives={[]} />
+        </Provider>
+      );
+
+      fireEvent.change(screen.getByRole('textbox', { name: 'Instructions (optional)' }), {
+        target: { value: 'Focus on common misconceptions.' }
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Add Manually' }));
+      expect(screen.getAllByRole('textbox')).toHaveLength(1);
+      expect(screen.queryByRole('group', { name: 'Number of learning objectives' })).not.toBeInTheDocument();
+      fireEvent.change(screen.getByRole('textbox', { name: 'Learning objectives to add' }), {
+        target: { value: 'Explain the key concepts\nApply them to a new example' }
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Add Objectives' }));
+
+      fireEvent.click(screen.getByRole('button', { name: 'Generate with AI' }));
+      expect(screen.getByRole('textbox', { name: 'Instructions (optional)' })).toHaveValue('Focus on common misconceptions.');
+      fireEvent.click(screen.getByRole('button', { name: 'Add Manually' }));
+      fireEvent.click(screen.getByRole('checkbox', { name: /Use AI to add subpoints/ }));
+      const saveButton = screen.getByRole('button', { name: 'Save 2 Objectives' });
+      await waitFor(() => expect(saveButton).toBeEnabled());
+      fireEvent.click(saveButton);
+
+      await screen.findByText('Explain the key concepts');
+      expect(save).toHaveBeenCalledWith('test-quiz-123', [
+        { text: 'Explain the key concepts', order: 0 },
+        { text: 'Apply them to a new example', order: 1 }
+      ]);
+    } finally {
+      save.mockRestore();
+      getObjectives.mockRestore();
+    }
   });
 
   it('should read questionsGenerating from Redux state', () => {
@@ -613,21 +746,6 @@ describe('LearningObjectives Component - PubSub Event Subscriptions', () => {
     );
   });
 
-  it('should subscribe to QUESTION_GENERATION_COMPLETED event', () => {
-    // Act
-    render(
-      <Provider store={store}>
-        <LearningObjectives {...defaultProps} />
-      </Provider>
-    );
-
-    // Assert - verify subscribe was called with QUESTION_GENERATION_COMPLETED
-    expect(mockSubscribe).toHaveBeenCalledWith(
-      PUBSUB_EVENTS.QUESTION_GENERATION_COMPLETED,
-      expect.any(Function)
-    );
-  });
-
   it('should subscribe to QUESTION_GENERATION_FAILED event', () => {
     // Act
     render(
@@ -680,10 +798,6 @@ describe('LearningObjectives Component - PubSub Event Subscriptions', () => {
       call => call[0] === PUBSUB_EVENTS.QUESTION_GENERATION_STARTED
     )?.[1];
 
-    const completedCallback = mockSubscribe.mock.calls.find(
-      call => call[0] === PUBSUB_EVENTS.QUESTION_GENERATION_COMPLETED
-    )?.[1];
-
     const failedCallback = mockSubscribe.mock.calls.find(
       call => call[0] === PUBSUB_EVENTS.QUESTION_GENERATION_FAILED
     )?.[1];
@@ -691,15 +805,6 @@ describe('LearningObjectives Component - PubSub Event Subscriptions', () => {
     // Act - simulate events being published
     if (startedCallback) {
       startedCallback({ quizId: 'test-quiz-123', timestamp: Date.now() });
-    }
-
-    if (completedCallback) {
-      completedCallback({ 
-        quizId: 'test-quiz-123', 
-        timestamp: Date.now(), 
-        questionsGenerated: 10,
-        duration: 5000 
-      });
     }
 
     if (failedCallback) {
@@ -713,19 +818,12 @@ describe('LearningObjectives Component - PubSub Event Subscriptions', () => {
 
     // Assert - verify showNotification was called for each event
     await waitFor(() => {
-      expect(mockShowNotification).toHaveBeenCalledTimes(3);
+      expect(mockShowNotification).toHaveBeenCalledTimes(2);
     });
 
     // Verify notification types
     expect(mockShowNotification).toHaveBeenCalledWith(
       'info',
-      expect.any(String),
-      expect.any(String),
-      expect.any(Number)
-    );
-
-    expect(mockShowNotification).toHaveBeenCalledWith(
-      'success',
       expect.any(String),
       expect.any(String),
       expect.any(Number)

@@ -76,7 +76,9 @@ async function resolveCoursePrompt({
       };
     }
 
-    const systemTemplate = await SystemPromptTemplate.findOne({
+    // Stored approach templates describe whole-Blueprint type allocation.
+    // Individual generation already has an assigned type, including manual rows.
+    const systemTemplate = promptType === 'quiz-blueprint' && await SystemPromptTemplate.findOne({
       approach: normalizedApproach,
       isActive: true
     }).lean();

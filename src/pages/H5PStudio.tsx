@@ -1,8 +1,9 @@
 import { ChangeEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { H5PEditorUI } from '@lumieducation/h5p-react';
+import { CreateH5PEditorUI as H5PEditorUI } from '../components/h5p/CreateH5PEditorUI';
 import { waitForH5PEditorAssets } from '../utils/h5pEditorReady';
 import { downloadBlob } from '../utils/downloadBlob';
+import { ownedMediaTypeForLibrary } from '../constants/ownedMediaActivityTypes';
 import type { IContentMetadata, IEditorModel } from '@lumieducation/h5p-server';
 import {
   Download,
@@ -19,7 +20,8 @@ import {
   H5PStudioContent,
   H5PStudioSaveRequest,
   StudioSourceStatus,
-  h5pEditorApi
+  h5pEditorApi,
+  studioAuthoringApi
 } from '../services/api';
 import { usePubSub } from '../hooks/usePubSub';
 import { useAppSelector } from '../hooks/redux';
@@ -93,6 +95,7 @@ const H5PStudio = () => {
   const [loadingList, setLoadingList] = useState(true);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [editorModelLoaded, setEditorModelLoaded] = useState(false);
+  const [loadedEditorLibrary, setLoadedEditorLibrary] = useState<{ contentId: string; library: string } | null>(null);
   const [editorReady, setEditorReady] = useState(false);
   const [editorDirty, setEditorDirty] = useState(false);
   const [editorError, setEditorError] = useState<string | null>(null);
@@ -110,6 +113,10 @@ const H5PStudio = () => {
   const [assistantSessionId, setAssistantSessionId] = useState(searchParams.get('assistantSession') || '');
   const [assistantSeed, setAssistantSeed] = useState<{ id: string; courseId: string; quizId: string; materialIds: string[]; instructions: string } | null>(null);
   const [aiBusy, setAiBusy] = useState(false);
+  const [adoptingTemplate, setAdoptingTemplate] = useState(false);
+  const adoptionRequest = useRef<{ key: string; requestId: string } | null>(null);
+  const selectedContentRef = useRef(selectedContentId);
+  selectedContentRef.current = selectedContentId;
   const [sourceStatus, setSourceStatus] = useState<StudioSourceStatus | null>(null);
   const sourceQuizId = searchParams.get('quizId') || undefined;
   const sourceCourseId = searchParams.get('courseId') || undefined;
@@ -128,6 +135,93 @@ const H5PStudio = () => {
   };
 
   const selectedContent = contents.find(content => content.contentId === selectedContentId);
+  const selectedLibrary = selectedContent?.mainLibrary || '';
+  // Older Dictation records share the unversioned machine name. Resolve the
+  // actual saved minor before offering the separate owned-audio workflow.
+  const selectedMediaType = ownedMediaTypeForLibrary(selectedLibrary === 'H5P.Dictation'
+    ? loadedEditorLibrary?.contentId === selectedContentId ? loadedEditorLibrary.library : ''
+    : selectedLibrary);
+  const canReviseOwnedMedia = selectedContentId !== 'new' && !!selectedContent && !!selectedMediaType;
+  const reviseOwnedMediaWithAI = async (quickTemplate?: H5PStudioContent) => {
+    const savedQuickTemplate = quickTemplate && contents.find(item => item.contentId === quickTemplate.contentId);
+    const targetContent = quickTemplate ? savedQuickTemplate : selectedContent;
+    const mediaType = quickTemplate ? ownedMediaTypeForLibrary(savedQuickTemplate?.mainLibrary || '') : selectedMediaType;
+    const ownedQuickAR = !!savedQuickTemplate && mediaType === 'ar-scavenger';
+    const originSelection = selectedContentRef.current;
+    if (quickTemplate && !ownedQuickAR || (!canReviseOwnedMedia && !ownedQuickAR) || !targetContent || !mediaType || adoptingTemplate || !quickTemplate && editorDirty || saving) return;
+    const contentId = targetContent.contentId;
+    const courseId = sourceCourseId || targetContent.folderId || undefined;
+    const quizId = sourceQuizId || targetContent.quizId || undefined;
+    const key = `${ownerId}:${contentId}:${courseId || ''}:${quizId || ''}`;
+    if (adoptionRequest.current?.key !== key) adoptionRequest.current = { key, requestId: crypto.randomUUID() };
+    setAdoptingTemplate(true);
+    try {
+      const response = await studioAuthoringApi.create({ templateContentId: contentId, requestId: adoptionRequest.current.requestId,
+        ...(courseId && { courseId }), ...(quizId && { quizId }), materialIds: [], objectiveIds: [], contextCourse: false,
+        instructions: mediaType === 'ar-scavenger'
+          ? 'Help me revise every existing enabled introduction/outro and direct marker AdvancedText reading in this saved AR Scavenger using selected course materials while retaining each original topic. Preserve marker images and patterns, all model and resource bytes, geometry, native questions, teacher answers, feedback, settings, title and complete metadata and licenses. Do not inspect images or models. Do not recognize markers. Do not change teacher targets, answers, media or settings.'
+          : mediaType === 'collage' || mediaType === 'image-slider'
+          ? `Help me revise only the existing alternative text on non-decorative images and existing nonempty hover text in this saved ${mediaType === 'collage' ? 'Collage' : 'Image Slider'} using the selected course materials while retaining each original teacher meaning. Preserve images, layout, crop, image order, decorative flags, the native activity title and complete root and child metadata and licenses. Do not inspect images. Do not create new description fields. Do not add hover text where it is empty. Do not add alternative text to decorative images. Do not change images, layout, crop or order.`
+          : mediaType === 'interactive-video'
+          ? 'Help me revise all existing Text reading bodies in this saved Interactive Video using the selected course materials while retaining the original teacher topics and targets. Preserve the video, captions, timing, interaction types, questions, answers, feedback, navigation, submission settings and complete metadata and licenses. Do not inspect images. Do not listen to audio. Do not watch or transcribe video. Do not change the teacher targets. Do not create new timed interactions.'
+          : mediaType === 'virtual-tour'
+          ? "Help me revise all existing scene descriptions and AdvancedText reading bodies in this saved Virtual Tour (360) using the selected course material while retaining the original teacher scene topics and targets. Preserve scenes, scene titles, interaction labels, navigation targets, scene IDs, order, positions, camera settings, all seven action kinds, child questions, answers and feedback, image/audio/video/track files, settings and complete metadata and licenses. Do not inspect images. Do not listen to audio. Do not watch or transcribe video. Do not change the teacher targets. Do not change routes, child questions, answers, media or settings."
+          : mediaType === 'find-multiple-hotspots'
+          ? 'Help me revise only the existing task instructions in this saved Find Multiple Hotspots while retaining the same teacher-defined multiple-region target. Preserve the background image, region shapes, coordinates, correct flags, order, completion threshold, hotspot name and all feedback, image copyright, native title and full metadata and licenses. Do not inspect the image. Do not identify a visual answer. Do not change the target.'
+          : mediaType === 'image-sequencing'
+          ? 'Help me revise only the existing task instructions in this saved Image Sequencing while retaining the original teacher visual ordering target. Preserve the images, correct source order, captions, alternate task, optional audio, localization, all behaviour flags and full metadata and licenses. Do not inspect images or listen to audio. Do not change the answer, image order, captions, audio or settings.'
+          : mediaType === 'audio-dictation'
+          ? 'Help me revise only the existing listening task instructions in this saved Dictation while preserving recordings, slower variants, transcription answers and alternatives, sentence descriptions and order, feedback, scoring, retry settings and full metadata and licenses. Do not listen to or transcribe audio. Do not change the transcription target or teacher answers. Do not change audio, hints, feedback or settings.'
+          : mediaType === 'multimedia-choice'
+          ? 'Help me revise only the existing question wording in this saved Multimedia Choice while retaining the same teacher-defined visual target and preserving image choices, correct flags, option order, alternative text, child metadata, feedback, scoring and retry settings and full licenses. Do not inspect images. Do not identify a visual answer. Do not change the target.'
+          : mediaType === 'find-the-hotspot'
+          ? 'Help me revise only the existing task instructions in this saved Find the Hotspot while retaining the same teacher-defined target and preserving its background image, hotspot figures, coordinates, correct flags, order, feedback, popup settings, localization and full licenses. Do not inspect the image, identify a visual answer or change the target.'
+          : mediaType === 'image-pair'
+          ? 'Help me revise only the existing pairing task instructions in this saved Image Pair while preserving its images, matching associations, order, alternative text, copyright, retry setting and licenses. Do not inspect images or invent pair answers.'
+          : mediaType === 'image-juxtaposition'
+          ? 'Help me revise only the existing comparison reading description in this saved Image Juxtaposition while preserving both images, their before/after assignment, labels, alternative text, slider settings and licenses.'
+          : mediaType === 'image-hotspots'
+          ? 'Help me revise the existing popup headers and reading text in this saved Image Hotspots while preserving its background and popup images, coordinates, icons, order, alternative text and settings.'
+          : mediaType === 'agamotto'
+          ? 'Help me revise the heading, item labels and reading descriptions in this saved Agamotto while preserving its images, order, alternative text and slider settings.'
+          : 'Help me revise the card descriptions in this saved Memory Game while preserving its media and matching.',
+        mode: 'explore', autoApprove: false });
+      const id = response.data?.session.id;
+      if (!id) throw new Error('The saved revision workspace was not returned. Try again.');
+      if (selectedContentRef.current !== originSelection) return;
+      adoptionRequest.current = null; setAuthoringSessionId(id); setShowAuthoring(true); setShowAI(false); setShowAssistant(false);
+      setSearchParams({ create: 'workspace', authoringSession: id, ...(courseId ? { courseId } : {}), ...(quizId ? { quizId } : {}) });
+      showNotification('success', 'Saved media ready to revise', mediaType === 'ar-scavenger'
+        ? 'Attach processed materials in the chat, then request changes to the existing enabled reading. Markers, models, media, questions, answers and settings stay protected. Check camera access and source-native evaluation in Preview.'
+        : mediaType === 'collage' || mediaType === 'image-slider'
+        ? 'Attach processed course materials in the chat, then request changes to the existing alternative text and nonempty hover text. Each teacher meaning, your images, layout, crop, order and full native metadata are preserved. Check the revised descriptions in Preview.'
+        : mediaType === 'interactive-video'
+        ? 'Attach processed course materials in the chat, then request changes to the existing reading text. Your video, timing, questions, answers and settings are preserved. Check native scoring and submission in Preview.'
+        : mediaType === 'virtual-tour'
+        ? 'Attach processed course materials in the chat, then request changes to the existing scene descriptions and AdvancedText reading bodies. Your scenes, navigation, child practice, media and full native metadata are preserved; the tour root remains ungraded.'
+        : mediaType === 'find-multiple-hotspots'
+        ? 'Attach processed course materials in the chat, then request wording changes to the existing multiple-hotspot task. Your teacher image, target regions, completion threshold, hotspot name, feedback and complete native metadata are preserved.'
+        : mediaType === 'image-sequencing'
+        ? 'Attach processed course materials in the chat, then request wording changes to the existing image-ordering task. Your original images, correct order, captions, optional recordings and settings are preserved.'
+        : mediaType === 'audio-dictation'
+        ? 'Attach processed course materials in the chat, then request changes to the listening task instructions. Your original recordings, teacher transcription answers and scoring settings are preserved.'
+        : mediaType === 'multimedia-choice'
+        ? 'Attach processed course materials in the chat, then request wording changes to the existing question body. Your original image choices, teacher-defined target and answer settings are preserved.'
+        : mediaType === 'find-the-hotspot'
+        ? 'Attach processed course materials in the chat, then request wording changes to the existing hotspot task instructions. Your original activity, visual target and regions are preserved.'
+        : mediaType === 'image-pair'
+        ? 'Attach processed course materials in the chat, then request changes to the pairing task instructions. Your original activity and image matches are preserved.'
+        : mediaType === 'image-juxtaposition'
+        ? 'Attach processed course materials in the chat, then request changes to the comparison reading description. Your original activity is preserved.'
+        : mediaType === 'image-hotspots'
+        ? 'Attach processed course materials in the chat, then request changes to the popup headers and reading text. Your original activity is preserved.'
+        : mediaType === 'agamotto'
+        ? 'Attach processed course materials in the chat, then request changes to the heading, item labels and reading descriptions. Your original activity is preserved.'
+        : 'Attach processed course materials in the chat, then request changes to the card descriptions. Your original activity is preserved.');
+    } catch (error) {
+      if (selectedContentRef.current === originSelection) showNotification('error', 'AI revision could not open', error instanceof Error ? error.message : 'Save a complete owned media activity and try again.');
+    } finally { setAdoptingTemplate(false); }
+  };
 
   useEffect(() => {
     editorLoadVersion.current++;
@@ -212,6 +306,7 @@ const H5PStudio = () => {
         metadata?: IContentMetadata;
         params?: unknown;
       };
+      setLoadedEditorLibrary({ contentId: contentId || 'new', library: model.library || '' });
       if (contentId !== 'new' && model.library && model.metadata && model.params !== undefined) {
         savedEditorFingerprint.current = fingerprintEditorContent({
           library: model.library,
@@ -425,7 +520,7 @@ const H5PStudio = () => {
           }} />}
         </div>
         <div hidden={!showAI}>
-          {quickVisited && (loadingList ? <p role="status">Loading your saved activities…</p> : <StudioAIComposer key={`${ownerId}:${sourceQuizId || ''}:${selectedContentId}`} embedded active={showAI} ownerId={ownerId} currentContent={selectedContent} contents={contents} quizId={sourceQuizId} courseId={sourceCourseId} onBusyChange={setAiBusy} onBuildCourseQuestions={brief => {
+          {quickVisited && (loadingList ? <p role="status">Loading your saved activities…</p> : <StudioAIComposer key={`${ownerId}:${sourceQuizId || ''}:${selectedContentId}`} embedded active={showAI} ownerId={ownerId} currentContent={selectedContent} contents={contents} quizId={sourceQuizId} courseId={sourceCourseId} onBusyChange={setAiBusy} onOpenAuthoring={openAIMode} templateAuthoringBusy={adoptingTemplate} onOpenTemplateAuthoring={content => { void reviseOwnedMediaWithAI(content); }} onBuildCourseQuestions={brief => {
             setAssistantSeed({ ...brief, id: crypto.randomUUID() });
             setAssistantSessionId('');
             setAssistantVisited(true);
@@ -478,6 +573,10 @@ const H5PStudio = () => {
               <strong>{selectedContent?.title || 'New H5P content'}</strong>
             </div>
             <div className="h5p-studio-toolbar-actions">
+              {canReviseOwnedMedia && <button className="btn btn-outline" onClick={() => void reviseOwnedMediaWithAI()}
+                disabled={adoptingTemplate || saving || editorDirty} title={editorDirty ? 'Save your changes before revising this saved activity.' : 'Copy the saved activity into an AI revision chat.'}>
+                {adoptingTemplate ? <Loader2 className="spin" size={16} /> : <Wand2 size={16} />}{adoptingTemplate ? 'Preparing revision…' : 'Revise with AI'}
+              </button>}
               {selectedContentId !== 'new' && (
                 <>
                   <button className="btn btn-ghost" onClick={handlePreview} disabled={saving || (!showPreview && !editorReady)}>
@@ -506,7 +605,7 @@ const H5PStudio = () => {
             onChangeCapture={() => { if (!showPreview && editorReady) setEditorDirty(true); }}
           >
             {showPreview && selectedContentId !== 'new' ? (
-              <StudioPreview key={selectedContentId} contentId={selectedContentId} title={selectedContent?.title || 'H5P content'} />
+              <StudioPreview key={selectedContentId} contentId={selectedContentId} title={selectedContent?.title || 'H5P content'} library={selectedContent?.mainLibrary} revision={selectedContent?.lastEditedAt || selectedContent?.updatedAt} />
             ) : (
               <>
                 {!editorModelLoaded && (

@@ -6,6 +6,7 @@ import { resolveEmbeddingConfig } from './config/embeddingConfig.js';
 import { errorResponse } from './utils/responseFormatter.js';
 import { auditMutations } from './middleware/audit.js';
 import { allowSandboxedH5PAsset } from './middleware/h5pAssetHeaders.js';
+import { authenticateToken } from './middleware/auth.js';
 
 // Import controllers
 import authController from './controllers/authController.js';
@@ -20,6 +21,7 @@ import streamingController from './controllers/streamingController.js';
 import searchController from './controllers/searchController.js';
 import h5pPreviewController from './controllers/h5pPreviewController.js';
 import h5pEditorController from './controllers/h5pEditorController.js';
+import h5pMediaTemplateController from './controllers/h5pMediaTemplateController.js';
 import studioAssistantController from './controllers/studioAssistantController.js';
 import authoringController from './controllers/authoringController.js';
 import canvasController from './controllers/canvasController.js';
@@ -112,6 +114,7 @@ router.use('/auth', authController);
 router.use('/folders', folderController);
 router.use('/materials', materialController);
 router.use('/quizzes', quizController);
+router.use('/quizzes', h5pMediaTemplateController);
 router.use('/objectives', objectiveController);
 router.use('/plans', planController);
 router.use('/questions', questionController);
@@ -168,7 +171,7 @@ router.get('/h5p/download/:contentId', async (req, res) => {
 });
 
 // DEBUG: Test Lumi H5P rendering
-router.get('/debug/lumi-test/:quizId', async (req, res) => {
+router.get('/debug/lumi-test/:quizId', authenticateToken, async (req, res) => {
   try {
     const { createH5PPackage } = await import('./services/h5pExportService.js');
     const { importH5PContent, renderContent } = await import('./services/lumiService.js');
@@ -177,7 +180,8 @@ router.get('/debug/lumi-test/:quizId', async (req, res) => {
     const fs = (await import('fs/promises')).default;
     const crypto = (await import('crypto')).default;
 
-    const quiz = await Quiz.findById(req.params.quizId)
+    if (!/^[a-f0-9]{24}$/i.test(req.params.quizId)) return res.status(404).send('Quiz not found');
+    const quiz = await Quiz.findOne({ _id: req.params.quizId, createdBy: req.user.id })
       .populate({ path: 'questions', options: { sort: { order: 1 } } })
       .populate('learningObjectives');
 
@@ -206,7 +210,7 @@ router.get('/debug/lumi-test/:quizId', async (req, res) => {
     return res.send(playerModel);
   } catch (err) {
     console.error('Lumi test error:', err);
-    res.status(500).json({ error: err.message, stack: err.stack });
+    res.status(500).json({ error: 'The owned activity could not be previewed.' });
   }
 });
 

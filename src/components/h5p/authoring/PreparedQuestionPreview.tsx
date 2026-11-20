@@ -1,7 +1,8 @@
 import { useEffect, useRef } from 'react';
 import { studioAssistantApi } from '../../../services/api';
+import { h5pPreviewAllow, h5pPreviewSandbox } from '../../../utils/h5pSpeechPermissions';
 
-export default function PreparedQuestionPreview({ id, version }: { id: string; version: number }) {
+export default function PreparedQuestionPreview({ id, version, recording = false, requiresMicrophone = false }: { id: string; version: number; recording?: boolean; requiresMicrophone?: boolean }) {
   const frame = useRef<HTMLIFrameElement>(null);
   useEffect(() => {
     const resize = (event: MessageEvent) => {
@@ -14,5 +15,5 @@ export default function PreparedQuestionPreview({ id, version }: { id: string; v
     return () => window.removeEventListener('message', resize);
   }, []);
   return <iframe ref={frame} className="authoring-prepared-preview" title="Checked question set preview"
-    src={studioAssistantApi.previewUrl(id, version)} sandbox="allow-scripts" />;
+    src={studioAssistantApi.previewUrl(id, version)} sandbox={h5pPreviewSandbox(recording)} allow={`${h5pPreviewAllow(recording || requiresMicrophone)}; camera 'none'`} />;
 }

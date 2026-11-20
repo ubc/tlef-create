@@ -5,6 +5,14 @@ import { describe, expect, jest, test } from '@jest/globals';
 import { getEditor, initializeLumi, renderPlayerPage, rewriteLtiAssetUrls } from '../../services/lumiService.js';
 import vm from 'node:vm';
 import { H5P_CORE_API, H5P_RUNTIME_REVISION, H5P_CORE_STYLES } from '../../config/h5pRuntime.js';
+import { IMAGE_PAIR_EDITOR_SUPPORT_URL, imagePairEditorTextSupportScript } from '../../services/imagePairEditorSemantics.js';
+import { IMAGE_HOTSPOT_QUESTION_EDITOR_SUPPORT_URL, imageHotspotQuestionEditorTextSupportScript } from '../../services/imageHotspotQuestionEditorSemantics.js';
+import { MULTIMEDIA_CHOICE_EDITOR_SUPPORT_URL, multimediaChoiceEditorTextSupportScript } from '../../services/multimediaChoiceEditorSemantics.js';
+import { AUDIO_DICTATION_EDITOR_SUPPORT_URL, audioDictationEditorTextSupportScript } from '../../services/audioDictationEditorSemantics.js';
+import { IMAGE_SEQUENCING_EDITOR_SUPPORT_URL, imageSequencingEditorTextSupportScript } from '../../services/imageSequencingEditorSemantics.js';
+import { IMAGE_MULTIPLE_HOTSPOT_QUESTION_EDITOR_SUPPORT_URL, imageMultipleHotspotQuestionEditorTextSupportScript } from '../../services/imageMultipleHotspotQuestionEditorSemantics.js';
+import { OWNED_IMAGE_DESCRIPTION_EDITOR_SUPPORT_URL, ownedImageDescriptionEditorDescriptors, ownedImageDescriptionEditorSupportScript } from '../../services/ownedImageDescriptionEditorCompatibility.js';
+import { getStudioCatalog } from '../../services/h5pStudioCatalog.js';
 
 const TEST_DIRECTORY = path.dirname(fileURLToPath(import.meta.url));
 const CREATE_DIRECTORY = path.resolve(TEST_DIRECTORY, '../..');
@@ -82,7 +90,7 @@ describe('H5P Studio runtime assets', () => {
     expect(first.h5pPlayer).toBe(second.h5pPlayer);
   });
 
-  test('the official editor model only references committed core assets', async () => {
+  test('the official editor model references runtime source assets and all seven exact application-owned text support scripts', async () => {
     await initializeLumi();
     const model = await getEditor().render(undefined, 'en', {
       id: 'runtime-asset-test',
@@ -101,7 +109,31 @@ describe('H5P Studio runtime assets', () => {
     }
 
     expect(assetUrls.length).toBeGreaterThan(0);
+    expect(model.scripts.filter(url => url === IMAGE_PAIR_EDITOR_SUPPORT_URL)).toHaveLength(1);
+    expect(model.integration.editor.assets.js.filter(url => url === IMAGE_PAIR_EDITOR_SUPPORT_URL)).toHaveLength(1);
+    expect(imagePairEditorTextSupportScript()).toContain('ns.widgets.createImagePairTaskText');
+    expect(model.scripts.filter(url => url === IMAGE_HOTSPOT_QUESTION_EDITOR_SUPPORT_URL)).toHaveLength(1);
+    expect(model.integration.editor.assets.js.filter(url => url === IMAGE_HOTSPOT_QUESTION_EDITOR_SUPPORT_URL)).toHaveLength(1);
+    expect(imageHotspotQuestionEditorTextSupportScript()).toContain('ns.widgets.createImageHotspotQuestionPlainText');
+    expect(model.scripts.filter(url => url === MULTIMEDIA_CHOICE_EDITOR_SUPPORT_URL)).toHaveLength(1);
+    expect(model.integration.editor.assets.js.filter(url => url === MULTIMEDIA_CHOICE_EDITOR_SUPPORT_URL)).toHaveLength(1);
+    expect(multimediaChoiceEditorTextSupportScript()).toContain('ns.widgets.createMultimediaChoicePlainText');
+    expect(model.scripts.filter(url => url === AUDIO_DICTATION_EDITOR_SUPPORT_URL)).toHaveLength(1);
+    expect(model.integration.editor.assets.js.filter(url => url === AUDIO_DICTATION_EDITOR_SUPPORT_URL)).toHaveLength(1);
+    expect(audioDictationEditorTextSupportScript()).toContain('ns.widgets.createAudioDictationPlainText');
+    expect(model.scripts.filter(url => url === IMAGE_SEQUENCING_EDITOR_SUPPORT_URL)).toHaveLength(1);
+    expect(model.integration.editor.assets.js.filter(url => url === IMAGE_SEQUENCING_EDITOR_SUPPORT_URL)).toHaveLength(1);
+    expect(imageSequencingEditorTextSupportScript()).toContain('ns.widgets.createImageSequencingPlainText');
+    expect(model.scripts.filter(url => url === IMAGE_MULTIPLE_HOTSPOT_QUESTION_EDITOR_SUPPORT_URL)).toHaveLength(1);
+    expect(model.integration.editor.assets.js.filter(url => url === IMAGE_MULTIPLE_HOTSPOT_QUESTION_EDITOR_SUPPORT_URL)).toHaveLength(1);
+    expect(imageMultipleHotspotQuestionEditorTextSupportScript()).toContain('ns.widgets.createImageMultipleHotspotQuestionPlainText');
+    expect(model.scripts.filter(url => url === OWNED_IMAGE_DESCRIPTION_EDITOR_SUPPORT_URL)).toHaveLength(1);
+    expect(model.integration.editor.assets.js.filter(url => url === OWNED_IMAGE_DESCRIPTION_EDITOR_SUPPORT_URL)).toHaveLength(1);
+    const descriptionSupport = ownedImageDescriptionEditorSupportScript(ownedImageDescriptionEditorDescriptors(getStudioCatalog().libraries));
+    expect(descriptionSupport).toContain('scoped.createOwnedImageTextCompatibility = true');
+    expect(() => new vm.Script(descriptionSupport)).not.toThrow();
     for (const url of assetUrls) {
+      if ([IMAGE_PAIR_EDITOR_SUPPORT_URL, IMAGE_HOTSPOT_QUESTION_EDITOR_SUPPORT_URL, MULTIMEDIA_CHOICE_EDITOR_SUPPORT_URL, AUDIO_DICTATION_EDITOR_SUPPORT_URL, IMAGE_SEQUENCING_EDITOR_SUPPORT_URL, IMAGE_MULTIPLE_HOTSPOT_QUESTION_EDITOR_SUPPORT_URL, OWNED_IMAGE_DESCRIPTION_EDITOR_SUPPORT_URL].includes(url)) continue;
       const assetPath = runtimeUrlToFile(url);
       expect(assetPath).not.toBeNull();
       expect(fs.existsSync(assetPath)).toBe(true);
@@ -138,6 +170,60 @@ describe('H5P Studio runtime assets', () => {
     expect(cache.libraries.find(library => library.machineName === 'H5P.Dictation')).toMatchObject({ majorVersion: 1, minorVersion: 3 });
     expect(cache.libraries.find(library => library.machineName === 'H5P.BranchingScenario')).toMatchObject({ majorVersion: 1, minorVersion: 10, patchVersion: 1 });
     } finally { hub.mockRestore(); }
+  });
+  test('the configured Lumi editor specializes only MMC client semantics while preserving server and unrelated Image semantics', async () => {
+    await initializeLumi();
+    const editor = getEditor(), library = { machineName: 'H5P.MultiMediaChoice', majorVersion: 0, minorVersion: 3 };
+    const before = await editor.libraryManager.getSemantics(library);
+    const client = await editor.getLibraryData(library.machineName, 0, 3, 'en');
+    const l10n = client.semantics.find(field => field.name === 'l10n');
+    expect(l10n.common).toBe(false);
+    expect(l10n.fields.find(field => field.name === 'result')).toMatchObject({ widget: 'createMultimediaChoicePlainText', maxLength: 255 });
+    expect(client.semantics.find(field => field.name === 'question').widget).toBe('html');
+    expect(await editor.libraryManager.getSemantics(library)).toEqual(before);
+    const image = await editor.getLibraryData('H5P.Image', 1, 1, 'en');
+    expect(image.semantics.find(field => field.name === 'alt').widget).toBe('showWhen');
+    expect(image.semantics.find(field => field.name === 'alt')).not.toHaveProperty('maxLength');
+    expect(image.semantics.find(field => field.name === 'contentName').common).toBe(true);
+  });
+
+  test('the configured Lumi manager removes only Dictation1.3 serialized transcript limit and its client restores the native visible limit', async () => {
+    await initializeLumi();
+    const editor = getEditor(), library = { machineName: 'H5P.Dictation', majorVersion: 1, minorVersion: 3 };
+    const transcript = semantics => semantics.find(field => field.name === 'sentences').field.fields.find(field => field.name === 'text');
+    const rawPath = path.join(CREATE_DIRECTORY, 'h5p-libs/H5P.Dictation-1.3/semantics.json');
+    const original = fs.readFileSync(rawPath, 'utf8');
+    const server = await editor.libraryManager.getSemantics(library);
+    const client = await editor.getLibraryData('H5P.Dictation', 1, 3, 'en');
+    expect(transcript(server)).not.toHaveProperty('maxLength');
+    expect(transcript(client.semantics)).toMatchObject({ maxLength: 1000, widget: 'createAudioDictationPlainText' });
+    expect(client.semantics.find(field => field.name === 'l10n').common).toBe(false);
+    expect(client.semantics.find(field => field.name === 'taskDescription').widget).toBe('html');
+    const legacy = await editor.libraryManager.getSemantics({ ...library, minorVersion: 4 });
+    expect(transcript(legacy).maxLength).toBe(1000);
+    expect(fs.readFileSync(rawPath, 'utf8')).toBe(original);
+  });
+
+  test('the configured native exporter streams the original Dictation license with a portable name while preserving runtime bytes', async () => {
+    await initializeLumi();
+    const pending = [];
+    const zip = { addReadStream(stream, name) {
+      pending.push((async () => {
+        const chunks = []; for await (const chunk of stream) chunks.push(Buffer.from(chunk));
+        return { name, bytes: Buffer.concat(chunks) };
+      })());
+    } };
+    await getEditor().packageExporter.addLibraryFiles({ preloadedDependencies: [
+      { machineName: 'H5P.Dictation', majorVersion: 1, minorVersion: 3 }
+    ] }, zip);
+    const files = await Promise.all(pending);
+    expect(files.filter(file => file.name === 'H5P.Dictation-1.3/LICENSE.txt')).toHaveLength(1);
+    expect(files.some(file => file.name === 'H5P.Dictation-1.3/LICENSE')).toBe(false);
+    for (const [name, source] of [
+      ['H5P.Dictation-1.3/LICENSE.txt', 'H5P.Dictation-1.3/LICENSE'],
+      ['H5P.Dictation-1.3/dist/h5p-dictation.js', 'H5P.Dictation-1.3/dist/h5p-dictation.js'],
+      ['H5P.Audio-1.5/scripts/audio.js', 'H5P.Audio-1.5/scripts/audio.js']
+    ]) expect(files.find(file => file.name === name)?.bytes).toEqual(fs.readFileSync(path.join(CREATE_DIRECTORY, 'h5p-libs', source)));
   });
 
   test('official editor rejects invalid required fields before Lumi saves', () => {

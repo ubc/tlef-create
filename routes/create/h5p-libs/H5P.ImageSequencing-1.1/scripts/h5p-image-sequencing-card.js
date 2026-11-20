@@ -167,6 +167,7 @@
      * @param {H5P.jQuery} $container
      */
     that.appendTo = function ($container) {
+      that.isSelected = false;
       that.$audio = that.createAudioWrapper();
 
       // Disable tabbing the audio button under normal circumstances
@@ -177,14 +178,13 @@
         class: 'sequencing-item draggabled',
         id: 'item_' + that.uniqueId,
         role: 'option',
+        'aria-selected': 'false',
         'aria-label': label,
         html: '<span class="sequencing-mark"></span>'
       });
 
       const $image = $('<div/>',{
-        class: 'image-container',
-        html: '<img src="' + path + '"/>',
-        alt: that.imageDesc
+        class: 'image-container'
       });
 
       const $description = $('<div/>',{
@@ -192,6 +192,11 @@
         'data-title': that.imageDesc,
         html: '<span class="text">' + that.imageDesc + '</span>'
       });
+
+      $image.append($('<img/>', {
+        src: path,
+        alt: $description.find('.text').text()
+      }));
 
       // grouping audio and image in a group
       that.$sequencingElement = $('<span role="group" />')

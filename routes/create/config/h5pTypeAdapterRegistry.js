@@ -1,3 +1,27 @@
+import { COLLAGE_TYPE, COLLAGE_DEFINITION } from '../services/collageActivityContracts.js';
+import { IMAGE_SLIDER_TYPE, IMAGE_SLIDER_DEFINITION } from '../services/imageSliderActivityContracts.js';
+import { INTERACTIVE_VIDEO_TYPE, INTERACTIVE_VIDEO_DEFINITION } from '../services/interactiveVideoActivityContracts.js';
+import { VIRTUAL_TOUR_TYPE, VIRTUAL_TOUR_DEFINITION } from '../services/virtualTourActivityContracts.js';
+import { IMAGE_MULTIPLE_HOTSPOT_QUESTION_TYPE, IMAGE_MULTIPLE_HOTSPOT_QUESTION_DEFINITION } from '../services/imageMultipleHotspotQuestionActivityContracts.js';
+import { IMAGE_SEQUENCING_TYPE, IMAGE_SEQUENCING_DEFINITION } from '../services/imageSequencingActivityContracts.js';
+import { TEXT_LESSON_DEFINITIONS } from '../services/textLessonContracts.js';
+import { SPEECH_ACTIVITY_DEFINITIONS, SPEECH_REVIEW_GUIDANCE } from '../services/speechActivityContracts.js';
+import { DATA_ACTIVITY_DEFINITIONS } from '../services/dataActivityContracts.js';
+import { PRACTICE_PRESENTATION_DEFINITIONS } from '../services/practicePresentationContracts.js';
+import { AUDIO_RECORDER_TYPE, AUDIO_RECORDER_DEFINITION } from '../services/audioRecorderContracts.js';
+import { MEMORY_GAME_TYPE, MEMORY_GAME_DEFINITION } from '../services/memoryGameContracts.js';
+import { AGAMOTTO_TYPE, AGAMOTTO_DEFINITION } from '../services/agamottoActivityContracts.js';
+import { IMAGE_HOTSPOTS_TYPE, IMAGE_HOTSPOTS_DEFINITION } from '../services/imageHotspotsActivityContracts.js';
+import { IMAGE_JUXTAPOSITION_TYPE, IMAGE_JUXTAPOSITION_DEFINITION } from '../services/imageJuxtapositionActivityContracts.js';
+import { IMAGE_PAIR_TYPE, IMAGE_PAIR_DEFINITION } from '../services/imagePairActivityContracts.js';
+import { IMAGE_HOTSPOT_QUESTION_TYPE, IMAGE_HOTSPOT_QUESTION_DEFINITION } from '../services/imageHotspotQuestionActivityContracts.js';
+import { MULTIMEDIA_CHOICE_TYPE, MULTIMEDIA_CHOICE_DEFINITION } from '../services/multimediaChoiceActivityContracts.js';
+import { AUDIO_DICTATION_TYPE, AUDIO_DICTATION_DEFINITION } from '../services/audioDictationActivityContracts.js';
+import { TEXT_DRAG_DROP_TYPE, TEXT_DRAG_DROP_DEFINITION } from '../services/textDragDropContracts.js';
+import { AUDIO_NARRATION_TYPE, AUDIO_NARRATION_LIBRARY, AUDIO_NARRATION_REVIEW_GUIDANCE } from '../services/audioNarrationContracts.js';
+import { IFRAME_TEXT_TYPE, IFRAME_TEXT_LIBRARY, IFRAME_TEXT_REVIEW_GUIDANCE } from '../services/iframeTextContracts.js';
+import { AR_SCAVENGER_TYPE, AR_SCAVENGER_DEFINITION } from '../services/arScavengerActivityContracts.js';
+
 /**
  * Canonical backend registry for mapping CREATE question types to native H5P
  * libraries. Conversion code consumes this metadata instead of maintaining a
@@ -150,6 +174,144 @@ const adapterDefinitions = [
     directStandaloneExport: true
   },
   {
+    type: 'find-the-words',
+    label: 'Find the Words',
+    semanticReviewGuidance: 'Find the Words intentionally stores a task description and a target wordList, rather than an authored letter grid or coordinates. The official H5P runtime creates the playable randomized grid and places the supplied words at playback. The absence of a static grid is required, not invalid content. Check vocabulary relevance, spelling, requested term count and instructional fit; the target vocabulary is the answer key. Reject an authored grid or unsupported fixed-placement claim. Do not pretend this text check inspects the eventual random grid. An explicit instructor request for a fixed grid or exact placement still needs a compatible implementation; do not excuse that unmet requirement.',
+    mainLibrary: 'H5P.FindTheWords 1.4',
+    dependencies: ['H5P.FindTheWords'],
+    containers: ['standalone', 'mixed-activity'],
+    aiEnabled: true,
+    directStandaloneExport: true
+  },
+  {
+    type: 'advanced-blanks',
+    label: 'Advanced Fill in the Blanks',
+    mainLibrary: 'H5P.AdvancedBlanks 1.4',
+    dependencies: ['H5P.AdvancedBlanks', 'H5P.Question'],
+    containers: ['standalone', 'mixed-activity'],
+    aiEnabled: true,
+    directStandaloneExport: true
+  },
+  {
+    type: 'flashcards',
+    label: 'Flashcards',
+    mainLibrary: 'H5P.Flashcards 1.7',
+    dependencies: ['H5P.Flashcards'],
+    containers: ['standalone', 'mixed-activity'],
+    aiEnabled: true,
+    directStandaloneExport: true
+  },
+  ...Object.entries(TEXT_LESSON_DEFINITIONS).map(([type, definition]) => ({
+    type, label: definition.label, mainLibrary: definition.library,
+    dependencies: [definition.library.split(' ')[0], ...(definition.dependencies || [])],
+    containers: ['standalone', 'mixed-activity'], aiEnabled: true,
+    directStandaloneExport: true, semanticReviewGuidance: definition.review
+  })),
+  ...Object.entries(SPEECH_ACTIVITY_DEFINITIONS).map(([type, definition]) => ({
+    type, label: definition.label, mainLibrary: definition.library,
+    dependencies: [definition.library.split(' ')[0], ...definition.dependencies],
+    containers: ['standalone', 'mixed-activity'], aiEnabled: true,
+    directStandaloneExport: true, semanticReviewGuidance: SPEECH_REVIEW_GUIDANCE
+  })),
+  ...Object.entries(DATA_ACTIVITY_DEFINITIONS).map(([type, definition]) => ({
+    type, label: definition.label, mainLibrary: definition.library,
+    dependencies: [definition.library.split(' ')[0], ...definition.dependencies],
+    containers: definition.containers, aiEnabled: true,
+    directStandaloneExport: true, semanticReviewGuidance: definition.review
+  })),
+  ...Object.entries(PRACTICE_PRESENTATION_DEFINITIONS).map(([type, definition]) => ({
+    type, label: definition.label, mainLibrary: definition.library,
+    nativeLibraryAliases: definition.nativeLibraryAliases,
+    dependencies: [definition.library.split(' ')[0], ...definition.dependencies],
+    containers: definition.containers, aiEnabled: true,
+    directStandaloneExport: true, semanticReviewGuidance: definition.review
+  })),
+  {
+    type: AUDIO_RECORDER_TYPE, label: AUDIO_RECORDER_DEFINITION.label, mainLibrary: AUDIO_RECORDER_DEFINITION.library,
+    dependencies: ['H5P.AudioRecorder'], containers: AUDIO_RECORDER_DEFINITION.containers,
+    aiEnabled: true, directStandaloneExport: true, semanticReviewGuidance: AUDIO_RECORDER_DEFINITION.review
+  },
+  {
+    type: TEXT_DRAG_DROP_TYPE, label: TEXT_DRAG_DROP_DEFINITION.label, mainLibrary: TEXT_DRAG_DROP_DEFINITION.library,
+    nativeLibraryAliases: TEXT_DRAG_DROP_DEFINITION.nativeLibraryAliases,
+    dependencies: ['H5P.DragQuestion', 'H5P.AdvancedText', 'H5P.Question'], containers: TEXT_DRAG_DROP_DEFINITION.containers,
+    aiEnabled: true, directStandaloneExport: true, semanticReviewGuidance: TEXT_DRAG_DROP_DEFINITION.review
+  },
+  {
+    type: MEMORY_GAME_TYPE, label: MEMORY_GAME_DEFINITION.label, mainLibrary: MEMORY_GAME_DEFINITION.library,
+    dependencies: MEMORY_GAME_DEFINITION.dependencies, containers: MEMORY_GAME_DEFINITION.containers,
+    aiEnabled: true, requiresNativeTemplate: true, directStandaloneExport: true, semanticReviewGuidance: MEMORY_GAME_DEFINITION.review
+  },
+  {
+    type: AGAMOTTO_TYPE, label: AGAMOTTO_DEFINITION.label, mainLibrary: AGAMOTTO_DEFINITION.library,
+    dependencies: AGAMOTTO_DEFINITION.dependencies, containers: AGAMOTTO_DEFINITION.containers,
+    purpose: AGAMOTTO_DEFINITION.purpose, graded: false, aiEnabled: true, requiresNativeTemplate: true,
+    directStandaloneExport: true, semanticReviewGuidance: AGAMOTTO_DEFINITION.review
+  },
+  {
+    type: IMAGE_HOTSPOTS_TYPE, label: IMAGE_HOTSPOTS_DEFINITION.label, mainLibrary: IMAGE_HOTSPOTS_DEFINITION.library,
+    dependencies: IMAGE_HOTSPOTS_DEFINITION.dependencies, containers: IMAGE_HOTSPOTS_DEFINITION.containers,
+    purpose: IMAGE_HOTSPOTS_DEFINITION.purpose, graded: false, aiEnabled: true, requiresNativeTemplate: true,
+    directStandaloneExport: true, semanticReviewGuidance: IMAGE_HOTSPOTS_DEFINITION.review
+  },
+  {
+    type: IMAGE_JUXTAPOSITION_TYPE, label: IMAGE_JUXTAPOSITION_DEFINITION.label, mainLibrary: IMAGE_JUXTAPOSITION_DEFINITION.library,
+    dependencies: IMAGE_JUXTAPOSITION_DEFINITION.dependencies, containers: IMAGE_JUXTAPOSITION_DEFINITION.containers,
+    purpose: IMAGE_JUXTAPOSITION_DEFINITION.purpose, graded: false, aiEnabled: true, requiresNativeTemplate: true,
+    directStandaloneExport: true, semanticReviewGuidance: IMAGE_JUXTAPOSITION_DEFINITION.review
+  },
+  {
+    type: IMAGE_PAIR_TYPE, label: IMAGE_PAIR_DEFINITION.label, mainLibrary: IMAGE_PAIR_DEFINITION.library,
+    dependencies: IMAGE_PAIR_DEFINITION.dependencies, containers: IMAGE_PAIR_DEFINITION.containers,
+    purpose: IMAGE_PAIR_DEFINITION.purpose, graded: true, aiEnabled: true, requiresNativeTemplate: true,
+    directStandaloneExport: true, semanticReviewGuidance: IMAGE_PAIR_DEFINITION.review
+  },
+  {
+    type: IMAGE_HOTSPOT_QUESTION_TYPE, label: IMAGE_HOTSPOT_QUESTION_DEFINITION.label, mainLibrary: IMAGE_HOTSPOT_QUESTION_DEFINITION.library,
+    dependencies: IMAGE_HOTSPOT_QUESTION_DEFINITION.dependencies, containers: IMAGE_HOTSPOT_QUESTION_DEFINITION.containers,
+    purpose: IMAGE_HOTSPOT_QUESTION_DEFINITION.purpose, graded: true, aiEnabled: true, requiresNativeTemplate: true,
+    directStandaloneExport: true, semanticReviewGuidance: IMAGE_HOTSPOT_QUESTION_DEFINITION.review
+  },
+  {
+    type: MULTIMEDIA_CHOICE_TYPE, label: MULTIMEDIA_CHOICE_DEFINITION.label, mainLibrary: MULTIMEDIA_CHOICE_DEFINITION.library,
+    dependencies: MULTIMEDIA_CHOICE_DEFINITION.dependencies, containers: MULTIMEDIA_CHOICE_DEFINITION.containers,
+    purpose: MULTIMEDIA_CHOICE_DEFINITION.purpose, graded: true, aiEnabled: true, requiresNativeTemplate: true,
+    directStandaloneExport: true, semanticReviewGuidance: MULTIMEDIA_CHOICE_DEFINITION.review
+  },
+  {
+    type: AUDIO_DICTATION_TYPE, label: AUDIO_DICTATION_DEFINITION.label, mainLibrary: AUDIO_DICTATION_DEFINITION.library,
+    dependencies: AUDIO_DICTATION_DEFINITION.dependencies, containers: AUDIO_DICTATION_DEFINITION.containers,
+    purpose: AUDIO_DICTATION_DEFINITION.purpose, graded: true, aiEnabled: true, requiresNativeTemplate: true,
+    directStandaloneExport: true, semanticReviewGuidance: AUDIO_DICTATION_DEFINITION.review
+  },
+  {
+    type: IMAGE_SEQUENCING_TYPE, label: IMAGE_SEQUENCING_DEFINITION.label, mainLibrary: IMAGE_SEQUENCING_DEFINITION.library,
+    dependencies: IMAGE_SEQUENCING_DEFINITION.dependencies, containers: IMAGE_SEQUENCING_DEFINITION.containers,
+    purpose: IMAGE_SEQUENCING_DEFINITION.purpose, graded: true, aiEnabled: true, requiresNativeTemplate: true,
+    directStandaloneExport: true, semanticReviewGuidance: IMAGE_SEQUENCING_DEFINITION.review
+  },
+  {
+    type: IMAGE_MULTIPLE_HOTSPOT_QUESTION_TYPE, label: IMAGE_MULTIPLE_HOTSPOT_QUESTION_DEFINITION.label,
+    mainLibrary: IMAGE_MULTIPLE_HOTSPOT_QUESTION_DEFINITION.library, dependencies: IMAGE_MULTIPLE_HOTSPOT_QUESTION_DEFINITION.dependencies,
+    containers: IMAGE_MULTIPLE_HOTSPOT_QUESTION_DEFINITION.containers, purpose: IMAGE_MULTIPLE_HOTSPOT_QUESTION_DEFINITION.purpose,
+    graded: true, aiEnabled: true, requiresNativeTemplate: true, directStandaloneExport: true,
+    semanticReviewGuidance: IMAGE_MULTIPLE_HOTSPOT_QUESTION_DEFINITION.review
+  },
+  {
+    type: VIRTUAL_TOUR_TYPE, label: VIRTUAL_TOUR_DEFINITION.label,
+    mainLibrary: VIRTUAL_TOUR_DEFINITION.library, dependencies: VIRTUAL_TOUR_DEFINITION.dependencies,
+    containers: VIRTUAL_TOUR_DEFINITION.containers, purpose: VIRTUAL_TOUR_DEFINITION.purpose,
+    graded: false, aiEnabled: true, requiresNativeTemplate: true, directStandaloneExport: true,
+    semanticReviewGuidance: VIRTUAL_TOUR_DEFINITION.review
+  },
+  {
+    type: INTERACTIVE_VIDEO_TYPE, label: INTERACTIVE_VIDEO_DEFINITION.label,
+    mainLibrary: INTERACTIVE_VIDEO_DEFINITION.library, dependencies: INTERACTIVE_VIDEO_DEFINITION.dependencies,
+    containers: INTERACTIVE_VIDEO_DEFINITION.containers, purpose: INTERACTIVE_VIDEO_DEFINITION.purpose,
+    scoringMode: 'source-native', aiEnabled: true, requiresNativeTemplate: true, directStandaloneExport: true,
+    semanticReviewGuidance: INTERACTIVE_VIDEO_DEFINITION.review
+  },
+  {
     type: 'free-text',
     label: 'Free Text',
     mainLibrary: 'H5P.FreeTextQuestion 1.0',
@@ -182,15 +344,6 @@ const adapterDefinitions = [
     aiEnabled: false
   },
   {
-    type: 'arithmetic-quiz',
-    label: 'Arithmetic Quiz',
-    mainLibrary: 'H5P.ArithmeticQuiz 1.1',
-    dependencies: ['H5P.ArithmeticQuiz'],
-    containers: [],
-    aiEnabled: false,
-    directStandaloneExport: true
-  },
-  {
     type: 'question-set',
     label: 'Question Set',
     mainLibrary: 'H5P.QuestionSet 1.20',
@@ -198,6 +351,39 @@ const adapterDefinitions = [
     containers: [],
     aiEnabled: false,
     convertible: false
+  },
+  {
+    type: COLLAGE_TYPE, label: COLLAGE_DEFINITION.label,
+    mainLibrary: COLLAGE_DEFINITION.library, dependencies: COLLAGE_DEFINITION.dependencies,
+    containers: COLLAGE_DEFINITION.containers, purpose: COLLAGE_DEFINITION.purpose,
+    graded: false, aiEnabled: true, requiresNativeTemplate: true, directStandaloneExport: true,
+    semanticReviewGuidance: COLLAGE_DEFINITION.review
+  },
+  {
+    type: IMAGE_SLIDER_TYPE, label: IMAGE_SLIDER_DEFINITION.label,
+    mainLibrary: IMAGE_SLIDER_DEFINITION.library, dependencies: IMAGE_SLIDER_DEFINITION.dependencies,
+    containers: IMAGE_SLIDER_DEFINITION.containers, purpose: IMAGE_SLIDER_DEFINITION.purpose,
+    graded: false, aiEnabled: true, requiresNativeTemplate: true, directStandaloneExport: true,
+    semanticReviewGuidance: IMAGE_SLIDER_DEFINITION.review
+  },
+  {
+    type: AUDIO_NARRATION_TYPE, label: 'Audio', mainLibrary: AUDIO_NARRATION_LIBRARY,
+    dependencies: ['H5P.Audio', 'FontAwesome'], containers: ['column', 'interactive-book', 'standalone', 'mixed-activity'],
+    purpose: 'listening-resource', graded: false, aiEnabled: true, directStandaloneExport: true,
+    semanticReviewGuidance: AUDIO_NARRATION_REVIEW_GUIDANCE
+  },
+  {
+    type: IFRAME_TEXT_TYPE, label: 'IFrame Embed', mainLibrary: IFRAME_TEXT_LIBRARY,
+    dependencies: ['H5P.IFrameEmbed'], containers: ['column', 'interactive-book', 'standalone', 'mixed-activity'],
+    purpose: 'support', graded: false, aiEnabled: true, directStandaloneExport: true,
+    semanticReviewGuidance: IFRAME_TEXT_REVIEW_GUIDANCE
+  },
+  {
+    type: AR_SCAVENGER_TYPE, label: AR_SCAVENGER_DEFINITION.label, mainLibrary: AR_SCAVENGER_DEFINITION.library,
+    dependencies: ['H5P.ARScavenger'], containers: AR_SCAVENGER_DEFINITION.containers,
+    purpose: AR_SCAVENGER_DEFINITION.purpose, scoringMode: 'source-native',
+    requiresNativeTemplate: true, aiEnabled: true, directStandaloneExport: true,
+    semanticReviewGuidance: AR_SCAVENGER_DEFINITION.review
   }
 ];
 
@@ -206,6 +392,7 @@ export const H5P_TYPE_ADAPTERS = Object.freeze(Object.fromEntries(
     definition.type,
     Object.freeze({
       ...definition,
+      nativeLibraryAliases: Object.freeze([...(definition.nativeLibraryAliases || [])]),
       dependencies: Object.freeze([...definition.dependencies]),
       containers: Object.freeze([...definition.containers]),
       aiEnabled: Boolean(definition.aiEnabled),
@@ -216,8 +403,13 @@ export const H5P_TYPE_ADAPTERS = Object.freeze(Object.fromEntries(
 ));
 
 export function getH5PTypeAdapter(type) {
-  return H5P_TYPE_ADAPTERS[type] || null;
+  return typeof type === 'string' && Object.hasOwn(H5P_TYPE_ADAPTERS, type) ? H5P_TYPE_ADAPTERS[type] : null;
 }
+
+// Explicit app-owned minor aliases preserve normal container pins while the
+// Studio catalog exposes the latest compatible native authoring version.
+export const h5pAdapterAcceptsLibrary = (adapter, library) => Boolean(adapter
+  && (adapter.mainLibrary === library || adapter.nativeLibraryAliases?.includes(library)));
 
 export function listH5PTypeAdapters({ aiEnabled } = {}) {
   const adapters = Object.values(H5P_TYPE_ADAPTERS);

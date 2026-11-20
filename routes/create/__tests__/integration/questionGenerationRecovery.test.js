@@ -113,6 +113,59 @@ afterAll(async () => {
 });
 
 describe('durable question generation and atomic publication on standalone MongoDB', () => {
+  test('only the owner can stop a running batch and late work cannot replace saved questions', async () => {
+    const f = await fixture();
+    const release = gate();
+    const entered = gate();
+    const requestId = randomUUID();
+    let workerSignal;
+    const job = await questionGenerationJobs.start({
+      owner: f.owner, quizId: f.quizId, requestId, mode: 'replace', questionConfigs: configs,
+      async work(context) {
+        workerSignal = context.signal;
+        entered.resolve();
+        await release.promise;
+        await stage(context, f.owner, f.quizId, { objectiveId: f.objective._id });
+      }
+    });
+    try {
+      await entered.promise;
+      const endpoint = `/streaming/generation-jobs/${requestId}/stop`;
+      await request(app).post(endpoint).set('x-test-owner', String(new mongoose.Types.ObjectId())).expect(404);
+      const response = await request(app).post(endpoint).set('x-test-owner', String(f.owner)).expect(200);
+      expect(response.body.data.job).toMatchObject({ status: 'interrupted', published: false, questionIds: [] });
+      expect(workerSignal.aborted).toBe(true);
+    } finally {
+      release.resolve();
+      await questionGenerationJobs.waitForIdle();
+    }
+    const quiz = await Quiz.findById(f.quizId);
+    expect(quiz.questions.map(String)).toEqual([String(f.question._id)]);
+    expect(quiz.questionGenerationLease?.token).toBeUndefined();
+    expect(await Question.countDocuments({ generationJob: job._id })).toBe(0);
+  });
+
+  test.each(['current', 'changed'])('a generated source publication guard is checked after staging and before the quiz manifest commit (%s)', async state => {
+    const f = await fixture(), jobs = service(), requestId = randomUUID();
+    const assertPublication = jest.fn(async ({ questionIds }) => {
+      expect(questionIds).toHaveLength(1);
+      expect(await Question.countDocuments({ _id: { $in: questionIds }, quiz: f.quizId, createdBy: f.owner })).toBe(1);
+      const before = await Quiz.findById(f.quizId);
+      expect(before.questions.map(String)).toEqual([String(f.question._id)]);
+      if (state === 'changed') throw Object.assign(new Error('Synthetic sources changed after staging'), { code: 'AUDIO_NARRATION_SOURCE_CHANGED' });
+    });
+    await jobs.start({ owner: f.owner, quizId: f.quizId, requestId, mode: 'replace', questionConfigs: configs,
+      work: async context => { await stage(context, f.owner, f.quizId); return { assertPublication }; } });
+    await jobs.waitForIdle();
+    const result = await jobs.get(f.owner, requestId), quiz = await Quiz.findById(f.quizId);
+    expect(assertPublication).toHaveBeenCalledTimes(1);
+    if (state === 'current') {
+      expect(result.status).toBe('succeeded'); expect(quiz.questions.map(String)).toEqual(result.questionIds.map(String));
+    } else {
+      expect(result.status).not.toBe('succeeded'); expect(quiz.questions.map(String)).toEqual([String(f.question._id)]);
+    }
+  });
+
   test('assistant partial batches publish checked items and consecutive retries never duplicate them', async () => {
     const f = await fixture(); const jobs = service(); const three = [configs[0], configs[0], configs[0]];
     let previous;
@@ -761,6 +814,115 @@ describe('durable question generation and atomic publication on standalone Mongo
     }
   });
 
+  test('the streaming append endpoint publishes checked questions and retries only unfinished items', async () => {
+    const f = await fixture();
+    await Question.updateOne({ _id: f.question._id }, { $set: { order: 4 } });
+    const requestId = randomUUID();
+    services.push(questionGenerationJobs);
+    const resolveConfig = jest.spyOn(llmService, 'resolveUserLLMConfig').mockResolvedValue({ provider: 'synthetic', model: 'isolated-test' });
+    const novelty = jest.spyOn(questionMemoryService, 'reserveIfNovel').mockResolvedValue({ novel: true, noveltyScore: 1 });
+    const notify = jest.spyOn(sseService, 'notifyBatchComplete');
+    let rejectFirst = true;
+    const model = jest.spyOn(llmService, 'generateQuestionStreaming').mockImplementation(async ({ questionId }) => {
+      if (questionId === 'question-1' && rejectFirst) {
+        throw Object.assign(new Error('Synthetic review failure'), { code: 'QUESTION_QUALITY_REVIEW', qualityFailureReason: 'INSTRUCTION_MISMATCH' });
+      }
+      return { success: true, questionData: { type: 'multiple-choice', difficulty: 'moderate', questionText: `Checked ${questionId}`, correctAnswer: 'Yes',
+        content: { options: [{ text: 'Yes', isCorrect: true }, { text: 'No', isCorrect: false }] } } };
+    });
+    const body = { quizId: f.quizId, requestId, questionConfigs: [configs[0], { ...configs[0], customPrompt: 'Second synthetic premise.' }] };
+    const endpoint = () => request(app).post('/streaming/generate-questions').set('x-test-owner', String(f.owner));
+    const saved = async () => (await request(app).get(`/questions/quiz/${f.quizId}`).set('x-test-owner', String(f.owner)).expect(200))
+      .body.data.questions.map(question => question.questionText);
+    try {
+      const started = await endpoint().send(body).expect(202);
+      await questionGenerationJobs.waitForIdle();
+      expect(notify).toHaveBeenCalledWith(started.body.sessionId, expect.objectContaining({ status: 'partial', totalGenerated: 1, totalFailed: 1, error: false }));
+      expect(await saved()).toEqual(['Original published question', 'Checked question-2']);
+
+      rejectFirst = false;
+      model.mockClear();
+      await endpoint().send({ ...body, requestId: randomUUID(), retryFromRequestId: requestId }).expect(202);
+      await questionGenerationJobs.waitForIdle();
+      expect(model).toHaveBeenCalledTimes(1);
+      expect(model.mock.calls[0][0].questionId).toBe('question-1');
+      expect(await saved()).toEqual(['Original published question', 'Checked question-1', 'Checked question-2']);
+    } finally {
+      await questionGenerationJobs.waitForIdle();
+      resolveConfig.mockRestore(); novelty.mockRestore(); notify.mockRestore(); model.mockRestore();
+    }
+  });
+
+  test('the real endpoint saves valid word-search drafts with AI review off and binds the setting to the request', async () => {
+    const f = await fixture();
+    services.push(questionGenerationJobs);
+    const resolveConfig = jest.spyOn(llmService, 'resolveUserLLMConfig').mockResolvedValue({ provider: 'ollama', model: 'isolated-test' });
+    const novelty = jest.spyOn(questionMemoryService, 'reserveIfNovel').mockResolvedValue({ novel: true, noveltyScore: 1 });
+    const draft = { questionText: 'Find these valuation terms.', content: { wordList: ['risk', 'price', 'return'] }, explanation: 'These words relate to stock valuation.' };
+    const model = jest.spyOn(llmService, 'streamCompletion').mockImplementation(async ({ jsonSchema }) => ({
+      content: JSON.stringify(jsonSchema?.name === 'question_semantic_review' ? {
+        contentIsValid: true, answerIsCorrect: true, rubricIsAppropriate: true, feedbackIsConsistent: true,
+        followsInstructorRequest: false, evidenceIsSufficient: true, issues: ['The activity only covers vocabulary.'], calculations: []
+      } : draft)
+    }));
+    const body = { quizId: f.quizId, mode: 'replace', questionConfigs: [{
+      questionType: 'find-the-words', customPrompt: 'Explain how risk affects valuation.', useCustomPromptOnly: true
+    }] };
+    const endpoint = () => request(app).post('/streaming/generate-questions').set('x-test-owner', String(f.owner));
+    try {
+      const reviewedRequest = randomUUID();
+      await endpoint().send({ ...body, requestId: reviewedRequest }).expect(202);
+      await questionGenerationJobs.waitForIdle();
+      expect(model).toHaveBeenCalledTimes(2);
+      // A doubted draft is kept for the instructor with the reviewer's notes.
+      const flaggedReceipt = serializeQuestionJob(await questionGenerationJobs.get(f.owner, reviewedRequest));
+      expect(flaggedReceipt).toMatchObject({ status: 'succeeded' });
+      expect(await Question.findById(flaggedReceipt.questionIds[0]).lean()).toMatchObject({ type: 'find-the-words', content: draft.content,
+        generationMetadata: { qualityReview: 'ai-review-flagged', reviewFlags: { reason: 'INSTRUCTION_MISMATCH', issues: ['The activity only covers vocabulary.'] } } });
+
+      model.mockClear();
+      const requestId = randomUUID();
+      await endpoint().send({ ...body, requestId, skipAiReview: true }).expect(202);
+      await questionGenerationJobs.waitForIdle();
+      const receipt = serializeQuestionJob(await questionGenerationJobs.get(f.owner, requestId));
+      expect(receipt).toMatchObject({ status: 'succeeded', skipAiReview: true });
+      const saved = await Question.findById(receipt.questionIds[0]).lean();
+      expect(saved).toMatchObject({ reviewStatus: 'pending', type: 'find-the-words', content: draft.content,
+        generationMetadata: { qualityReview: 'ai-review-skipped' } });
+      expect(saved.generationMetadata.reviewSummary).toBeUndefined();
+      const questions = await request(app).get(`/questions/quiz/${f.quizId}`).set('x-test-owner', String(f.owner)).expect(200);
+      expect(questions.body.data.questions).toMatchObject([{ _id: receipt.questionIds[0],
+        generationMetadata: { qualityReview: 'ai-review-skipped' } }]);
+      await endpoint().send({ ...body, requestId, skipAiReview: true }).expect(200);
+      await endpoint().send({ ...body, requestId }).expect(409);
+      expect(model).toHaveBeenCalledTimes(1);
+
+      const { default: streaming } = await import('../../services/questionStreamingService.js');
+      const generate = streaming.generateQuestionWithStreaming.bind(streaming);
+      const perActivity = jest.spyOn(streaming, 'generateQuestionWithStreaming').mockImplementation(context => {
+        if (context.questionConfig.questionType === 'audio') {
+          throw Object.assign(new Error('Synthetic narration review failure.'), { code: 'QUESTION_QUALITY_REVIEW' });
+        }
+        return generate(context);
+      });
+      try {
+        const mixedRequestId = randomUUID();
+        await endpoint().send({ ...body, mode: 'append', requestId: mixedRequestId, skipAiReview: true,
+          questionConfigs: [...body.questionConfigs, { ...body.questionConfigs[0], questionType: 'audio' }] }).expect(202);
+        await questionGenerationJobs.waitForIdle();
+        expect(perActivity.mock.calls.map(([{ questionConfig }]) => [questionConfig.questionType, questionConfig.skipAiReview]))
+          .toEqual(expect.arrayContaining([['find-the-words', true], ['audio', false]]));
+        expect(await questionGenerationJobs.get(f.owner, mixedRequestId)).toMatchObject({ status: 'partial' });
+      } finally {
+        await questionGenerationJobs.waitForIdle();
+        perActivity.mockRestore();
+      }
+    } finally {
+      await questionGenerationJobs.waitForIdle();
+      resolveConfig.mockRestore(); novelty.mockRestore(); model.mockRestore();
+    }
+  });
+
   test('deleting a learning objective during generation invalidates publication and preserves unrelated custom questions', async () => {
     const f = await fixture(); const jobs = service(); const hold = gate(); const requestId = randomUUID();
     const custom = await Question.create({ quiz: f.quizId, createdBy: f.owner, type: 'essay', difficulty: 'moderate', questionText: 'Unlinked custom question', order: 1 });
@@ -960,17 +1122,18 @@ describe('Studio assistant reuses durable course question generation', () => {
       expect(mocks.model.mock.calls[1][0].relevantContent.map(chunk => chunk.content)).toEqual(['Synthetic selected source.', 'Additional selected supporting principle.']);
     } finally { await jobs.waitForIdle(); mocks.restore(); }
   });
-  test('a prompt-only evidence failure cannot search an empty or unrelated material scope', async () => {
+  test('a prompt-only evidence doubt redrafts without searching an empty or unrelated material scope', async () => {
     const f = await assistantFixture(); const jobs = service(); const mocks = assistantModelMocks(f);
     const run = createAssistantGenerationService({ jobs, pollMs: 5 });
     mocks.model.mockRejectedValueOnce(Object.assign(new Error('Missing self-contained inputs'), { code: 'QUESTION_QUALITY_REVIEW', qualityFailureReason: 'EVIDENCE_INSUFFICIENT', rejectedDraft: { questionText: 'Incomplete task' } }));
     const requestId = randomUUID();
     try {
-      await expect(run({ userId: f.owner, quizId: f.quizId, requestId, materialIds: [], promptBased: true,
-        questionConfigs: [{ questionType: 'multiple-choice', learningObjectiveId: String(f.objective._id), customPrompt: 'Use only these instructor premises.', useCustomPromptOnly: true }] })).rejects.toMatchObject({ code: 'ASSISTANT_QUESTION_BATCH_FAILED' });
-      expect(mocks.retrieval).not.toHaveBeenCalled(); expect(ragService.assertMaterialsIndexed).not.toHaveBeenCalled(); expect(mocks.model).toHaveBeenCalledTimes(1);
+      await run({ userId: f.owner, quizId: f.quizId, requestId, materialIds: [], promptBased: true,
+        questionConfigs: [{ questionType: 'multiple-choice', learningObjectiveId: String(f.objective._id), customPrompt: 'Use only these instructor premises.', useCustomPromptOnly: true }] });
+      expect(mocks.retrieval).not.toHaveBeenCalled(); expect(ragService.assertMaterialsIndexed).not.toHaveBeenCalled(); expect(mocks.model).toHaveBeenCalledTimes(2);
+      expect(mocks.model.mock.calls[1][0]).toMatchObject({ reviewAdvisory: true, customPrompt: expect.stringContaining('If no new excerpts were supplied') });
       const receipt = serializeQuestionJob(await jobs.get(f.owner, requestId));
-      expect(receipt.items[0]).toMatchObject({ attempts: 1, code: 'QUESTION_QUALITY_REVIEW', reason: 'EVIDENCE_INSUFFICIENT' });
+      expect(receipt.items[0]).toMatchObject({ attempts: 2, status: 'ready', repairStrategy: 'evidence' });
     } finally { await jobs.waitForIdle(); mocks.restore(); }
   });
   test('a continued failed item receives owned prior review observations without changing its plan', async () => {

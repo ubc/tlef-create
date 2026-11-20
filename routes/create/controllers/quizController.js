@@ -1,4 +1,8 @@
+import { removeMaterialImageQuestionReceipts } from '../services/materialImageQuestionGenerationService.js';
+import { validateMaterialImagePlanBindings } from '../services/materialImagePlanBindings.js';
+import { validateMemoryGamePlanBindings } from '../services/memoryGameGuards.js';
 import express from 'express';
+import { removeMediaVersionsForQuizzes } from '../services/h5pMediaVersionService.js';
 import Quiz from '../models/Quiz.js';
 import Folder from '../models/Folder.js';
 import Material from '../models/Material.js';
@@ -190,6 +194,13 @@ router.put('/:id', authenticateToken, validateUpdateQuiz, asyncHandler(async (re
     }
   }
 
+  if (updates.settings?.planItems !== undefined || updates.settings?.questionTypes !== undefined) {
+    await validateMaterialImagePlanBindings([...(updates.settings.planItems || []), ...(updates.settings.questionTypes || [])], { owner: userId, quizId, quiz });
+    await validateMemoryGamePlanBindings([...(updates.settings.planItems || []), ...(updates.settings.questionTypes || [])], {
+      owner: userId, quizId, container: updates.settings.targetFormat || updates.containerMode || quiz.settings?.targetFormat || quiz.containerMode
+    });
+  }
+
   // Update allowed fields
   const allowedUpdates = ['name', 'settings', 'containerMode', 'chapters'];
   allowedUpdates.forEach(field => {
@@ -257,7 +268,9 @@ router.delete('/:id', authenticateToken, validateMongoId, asyncHandler(async (re
     LearningObjective.deleteMany({ quiz: quizId }),
     Question.deleteMany({ quiz: quizId }),
     GenerationPlan.deleteMany({ quiz: quizId }),
-    RejectedQuestionDraft.deleteMany({ quiz: quizId, owner: userId })
+    RejectedQuestionDraft.deleteMany({ quiz: quizId, owner: userId }),
+    removeMediaVersionsForQuizzes({ owner: userId, quizIds: [quizId] }),
+    removeMaterialImageQuestionReceipts({ owner: String(userId), quizIds: [String(quizId)] })
   ]);
   console.log('✅ Deleted:', deletionResults[0].deletedCount, 'objectives,',
     deletionResults[1].deletedCount, 'questions,',

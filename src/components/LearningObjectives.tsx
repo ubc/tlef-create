@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
-import { Sparkles, Edit, Plus, Trash2, RotateCcw, X, Link2 } from 'lucide-react';
+import { Sparkles, Edit, Plus, Trash2, RotateCcw, X, Link2, Loader2 } from 'lucide-react';
 import { RootState, AppDispatch, store } from '../store';
 import {
   fetchObjectives,
@@ -17,13 +17,12 @@ import { clearQuestionsForQuiz, fetchQuestions } from '../store/slices/questionS
 import { fetchQuizById } from '../store/slices/quizSlice';
 import RegeneratePromptModal from './RegeneratePromptModal';
 import { usePubSub } from '../hooks/usePubSub';
-import { PUBSUB_EVENTS, QuestionGenerationStartedPayload, QuestionGenerationCompletedPayload, QuestionGenerationFailedPayload } from '../services/pubsubService';
+import { PUBSUB_EVENTS, QuestionGenerationStartedPayload, QuestionGenerationFailedPayload } from '../services/pubsubService';
 import { pubsubService } from '../services/pubsubService';
 import { selectIsGenerating } from '../store/selectors';
 import { LearningObjectiveData } from './generation/generationTypes';
 import SourceReferencePreviewModal from './SourceReferencePreviewModal';
-import CoursePromptSettings from './CoursePromptSettings';
-import AIPlanGenerationTrace from './generation/AIPlanGenerationTrace';
+import { readStreamedObjectiveDrafts, type StreamedObjectiveDraft } from './generation/streamedObjectiveDrafts';
 import { BloomLevel, Question, questionsApi, SourceReference } from '../services/api';
 import { API_URL } from '../config/api';
 import { useSSE } from '../hooks/useSSE';
@@ -49,7 +48,6 @@ interface LearningObjectivesProps {
   objectives: LearningObjectiveData[];
   onObjectivesChange: (objectives: LearningObjectiveData[]) => void;
   quizId: string;
-  courseId?: string;
   onNavigateNext?: () => void;
 }
 
@@ -58,6 +56,19 @@ interface ObjectiveDraft {
   bloomLevel: BloomLevel | '';
   subpoints: string[];
 }
+
+const OBJECTIVE_STREAM_STATUS: Partial<Record<string, string>> = {
+  'inventory-started': 'Reading assigned materials…',
+  'inventory-complete': 'Organizing teaching topics…',
+  'inventory-fallback': 'Preparing from saved material text…',
+  'profile-started': 'Organizing teaching topics…',
+  'digest-started': 'Organizing teaching topics…',
+  'draft-started': 'Drafting learning objectives…',
+  'draft-retry': 'Retrying the draft…',
+  'draft-complete': 'Checking source coverage…',
+  'repair-started': 'Revising the draft for source coverage…',
+  'coverage-complete': 'Adding source references and saving…'
+};
 
 const BLOOM_LEVEL_OPTIONS: Array<{ value: BloomLevel | ''; label: string }> = [
   { value: '', label: 'Not specified' },
@@ -78,12 +89,54 @@ const createEmptyObjectiveDraft = (): ObjectiveDraft => ({
 function formatWorkflowMessage(value: unknown, fallback: string) {
   if (typeof value === 'string' && value.trim()) return value;
   if (value && typeof value === 'object') {
-    const record = value as { message?: unknown; status?: unknown; metadata?: unknown };
+    const record = value as { message?: unknown };
     if (typeof record.message === 'string' && record.message.trim()) return record.message;
-    if (typeof record.status === 'string' && record.status.trim()) return record.status;
-    return JSON.stringify(record);
   }
   return fallback;
+}
+
+type ObjectiveCardMetadata = Omit<StreamedObjectiveDraft, 'text' | 'subpoints'> & {
+  subpoints?: string[];
+  promptSource?: string;
+  promptVersion?: number;
+};
+
+function ObjectiveCardContent({ text, metadata }: { text?: string; metadata?: ObjectiveCardMetadata }) {
+  const subpoints = metadata?.subpoints ?? [];
+
+  return (
+    <>
+      {(metadata?.title || metadata?.sourceOutlineSection || metadata?.bloomLevel) && (
+        <div className="objective-metadata-header">
+          {metadata?.title && (
+            <h5>{metadata.title}</h5>
+          )}
+          <div className="objective-metadata-tags">
+            {metadata?.sourceOutlineSection && (
+              <span>{metadata.sourceOutlineSection}</span>
+            )}
+            {metadata?.bloomLevel && (
+              <span>{metadata.bloomLevel}</span>
+            )}
+            {metadata?.promptSource && (
+              <span>
+                Prompt: {metadata.promptSource}
+                {metadata.promptVersion ? ` v${metadata.promptVersion}` : ''}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+      {text && <p>{text}</p>}
+      {subpoints.length > 0 && (
+        <ul className="objective-subpoints">
+          {subpoints.map((subpoint, subpointIndex) => (
+            <li key={subpointIndex}>{subpoint}</li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
 }
 
 const LearningObjectives = ({
@@ -92,7 +145,6 @@ const LearningObjectives = ({
   objectives,
   onObjectivesChange,
   quizId,
-  courseId,
   onNavigateNext
 }: LearningObjectivesProps) => {
   const dispatch = useDispatch<AppDispatch>();
@@ -104,6 +156,7 @@ const LearningObjectives = ({
   const { subscribe, showNotification, publish } = usePubSub('LearningObjectives');
   const { showAlert, showConfirm } = useSystemDialog();
   
+  const [entryMode, setEntryMode] = useState<'generate' | 'manual'>('generate');
   const [textInput, setTextInput] = useState('');
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [isCreatingObjective, setIsCreatingObjective] = useState(false);
@@ -117,17 +170,14 @@ const LearningObjectives = ({
   const [autoRecommendObjectiveCount, setAutoRecommendObjectiveCount] = useState(true);
   const [previewReference, setPreviewReference] = useState<SourceReference | null>(null);
   const [loWorkflowSessionId, setLoWorkflowSessionId] = useState<string | null>(null);
-  const [loWorkflowSteps, setLoWorkflowSteps] = useState<Array<{
-    status: string;
-    message: unknown;
-    metadata?: Record<string, unknown>;
-  }>>([]);
-  const [loStreamText, setLoStreamText] = useState('');
-  const [loStreamModel, setLoStreamModel] = useState<string | null>(null);
+  const [loStreamOutput, setLoStreamOutput] = useState('');
+  const [loStreamStatus, setLoStreamStatus] = useState('Preparing generation…');
+  const streamedDrafts = useMemo(() => readStreamedObjectiveDrafts(loStreamOutput), [loStreamOutput]);
+  const [loWorkflowError, setLoWorkflowError] = useState<string | null>(null);
   const navigationRef = useRef<HTMLDivElement>(null);
   const newObjectiveRef = useRef<HTMLDivElement>(null);
   const editTextareaRef = useRef<HTMLTextAreaElement>(null);
-  const loTraceRef = useRef<HTMLDivElement>(null);
+  const loStreamingListRef = useRef<HTMLDivElement>(null);
   const objectiveResultsRef = useRef<HTMLDivElement>(null);
 
   // Regenerate modal state
@@ -178,9 +228,13 @@ const LearningObjectives = ({
     .split('\n')
     .filter(line => /^(?:[-*\d.)\s]*)?(students?\s+will|learners?\s+will|understand|analyze|apply|evaluate|create|explain|describe|identify|calculate|compare|demonstrate)\b/i.test(line.trim()))
     .length;
-  const detectedCommandIntent = commandText && (/learning objectives?:|^lo\s*\d+/im.test(commandText) || objectiveLikeLineCount >= 2)
-    ? 'Import pasted learning objectives'
-    : 'Generate from assigned materials';
+  const shouldImportObjectives = Boolean(commandText) && (
+    /learning objectives?:|^lo\s*\d+/im.test(commandText) || objectiveLikeLineCount >= 2
+  );
+  const objectiveEntryBusy = isGenerating || enriching || questionsGenerating;
+  const hasValidObjectiveCount = autoRecommendObjectiveCount || (
+    targetObjectiveCount !== '' && targetObjectiveCount >= 1 && targetObjectiveCount <= 20
+  );
   const assignedMaterialReadiness = materialReadiness
     ?? assignedMaterials.map(id => ({ id, name: 'Assigned material', processingStatus: 'completed' as const }));
   const failedAssignedMaterials = assignedMaterialReadiness.filter(material => material.processingStatus === 'failed');
@@ -209,41 +263,22 @@ const LearningObjectives = ({
   };
 
   useSSE(loWorkflowUrl, {
-    onQuestionProgress: (_questionId, data: { status?: string; message?: unknown; metadata?: Record<string, unknown> }) => {
-      if (!data?.status) return;
-      setLoWorkflowSteps(previous => {
-        const next = previous.filter(step => step.status !== data.status);
-        return [...next, {
-          status: data.status || 'progress',
-          message: formatWorkflowMessage(data.message, data.status || 'Working...'),
-          metadata: data.metadata
-        }].slice(-8);
-      });
+    onQuestionProgress: (questionId, data) => {
+      if (questionId !== 'learning-objectives') return;
+      const status = OBJECTIVE_STREAM_STATUS[data?.status];
+      if (status) setLoStreamStatus(status);
     },
     onTextChunk: (questionId, chunk, metadata) => {
       if (questionId !== 'learning-objectives' || !chunk) return;
-      setLoStreamText(previous => previous + chunk);
-      if (metadata?.model) setLoStreamModel(metadata.model);
+      setLoStreamOutput(previous => {
+        const nextLength = previous.length + chunk.length;
+        return metadata?.totalLength === undefined || metadata.totalLength === nextLength
+          ? previous + chunk
+          : previous;
+      });
     },
     onTextReset: questionId => {
-      if (questionId === 'learning-objectives') setLoStreamText('');
-    },
-    onQuestionComplete: () => {
-      setLoWorkflowSteps(previous => [...previous, {
-        status: 'complete',
-        message: 'Learning objectives are ready.'
-      }].slice(-8));
-      window.setTimeout(() => setLoWorkflowSessionId(null), 1200);
-    },
-    onBatchComplete: () => {
-      window.setTimeout(() => setLoWorkflowSessionId(null), 1200);
-    },
-    onError: (_questionId, errorMessage) => {
-      setLoWorkflowSteps(previous => [...previous, {
-        status: 'error',
-        message: formatWorkflowMessage(errorMessage, 'Learning objective generation failed.')
-      }].slice(-8));
-      window.setTimeout(() => setLoWorkflowSessionId(null), 1800);
+      if (questionId === 'learning-objectives') setLoStreamOutput('');
     }
   });
 
@@ -290,19 +325,6 @@ const LearningObjectives = ({
       }
     );
 
-    // Subscribe to generation completed event
-    const completeToken = subscribe<QuestionGenerationCompletedPayload>(
-      PUBSUB_EVENTS.QUESTION_GENERATION_COMPLETED,
-      (data) => {
-        showNotification(
-          'success',
-          'Question Generation Completed',
-          'Successfully generated questions!',
-          4000
-        );
-      }
-    );
-
     // Subscribe to generation failed event
     const failToken = subscribe<QuestionGenerationFailedPayload>(
       PUBSUB_EVENTS.QUESTION_GENERATION_FAILED,
@@ -320,7 +342,6 @@ const LearningObjectives = ({
     // Cleanup subscriptions on unmount
     return () => {
       pubsubService.unsubscribe(startToken);
-      pubsubService.unsubscribe(completeToken);
       pubsubService.unsubscribe(failToken);
     };
   }, [subscribe, showNotification]);
@@ -336,7 +357,10 @@ const LearningObjectives = ({
     if (!loWorkflowSessionId) return;
 
     const scrollTimer = window.setTimeout(() => {
-      loTraceRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      loStreamingListRef.current?.scrollIntoView({
+        behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+        block: 'start'
+      });
     }, 100);
 
     return () => window.clearTimeout(scrollTimer);
@@ -366,11 +390,10 @@ const LearningObjectives = ({
     }
   }, [currentObjectives.length, showNavigation]);
 
-  const handleClassifyObjectives = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleClassifyObjectives = async () => {
     if (textInput.trim()) {
       try {
-        await dispatch(classifyObjectives({ quizId, text: textInput }));
+        await dispatch(classifyObjectives({ quizId, text: textInput })).unwrap();
         setTextInput('');
       } catch (error) {
         console.error('Failed to classify objectives:', error);
@@ -385,6 +408,8 @@ const LearningObjectives = ({
       .trim()
     )
     .filter(Boolean);
+
+  const manualInputCount = entryMode === 'manual' ? parseManualObjectiveInput(newObjective).length : 0;
 
   const handleAddManualObjective = () => {
     const parsedObjectives = parseManualObjectiveInput(newObjective);
@@ -548,9 +573,9 @@ const LearningObjectives = ({
       }
 
       const workflowSessionId = `lo-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
-      setLoWorkflowSteps([]);
-      setLoStreamText('');
-      setLoStreamModel(null);
+      setLoStreamOutput('');
+      setLoStreamStatus('Preparing generation…');
+      setLoWorkflowError(null);
       setLoWorkflowSessionId(workflowSessionId);
 
       await dispatch(generateObjectives({
@@ -563,7 +588,10 @@ const LearningObjectives = ({
       })).unwrap();
 
       window.setTimeout(() => {
-        objectiveResultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        objectiveResultsRef.current?.scrollIntoView({
+          behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+          block: 'start'
+        });
       }, 150);
 
       if (replaceExisting) {
@@ -571,26 +599,32 @@ const LearningObjectives = ({
       }
     } catch (error) {
       console.error('Failed to generate objectives:', error);
-      await showAlert({
-        title: 'Learning objective generation failed',
-        description: formatWorkflowMessage(
-          error,
-          'CREATE could not generate learning objectives. Check the assigned materials and AI configuration, then try again.'
-        ),
-        tone: 'danger'
-      });
+      setLoWorkflowError(formatWorkflowMessage(
+        error,
+        'CREATE could not generate learning objectives. Check the assigned materials and AI configuration, then try again.'
+      ));
+    } finally {
+      setLoWorkflowSessionId(null);
+      setLoStreamOutput('');
     }
   };
 
-  const handleSmartObjectiveSubmit = async (e: React.FormEvent) => {
+  const handleObjectiveEntrySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (isGenerating) {
+    if (objectiveEntryBusy) {
       return;
     }
 
-    if (detectedCommandIntent === 'Import pasted learning objectives') {
-      await handleClassifyObjectives(e);
+    if (entryMode === 'manual') {
+      handleAddManualObjective();
+      return;
+    }
+
+    if (loading) return;
+
+    if (shouldImportObjectives) {
+      await handleClassifyObjectives();
       return;
     }
 
@@ -1146,70 +1180,167 @@ const LearningObjectives = ({
             </div>
           )}
 
-          {courseId && (
-            <div className="step-prompt-settings">
-              <CoursePromptSettings courseId={courseId} defaultPromptType="learning-objectives" />
+          {loWorkflowError && (
+            <div className="objective-material-readiness is-failed" role="alert">
+              <strong>Learning objective generation stopped</strong>
+              <p>{loWorkflowError}</p>
             </div>
           )}
 
-          {(loWorkflowSessionId || loWorkflowSteps.length > 0) && (
-            <div ref={loTraceRef}>
-              <AIPlanGenerationTrace
-                isGenerating={generating}
-                steps={loWorkflowSteps.map((step, index) => ({
-                  ...step,
-                  status: formatWorkflowMessage(step.status, `step-${index}`),
-                  message: formatWorkflowMessage(step.message, 'Working...')
-                }))}
-                streamedText={loStreamText}
-                model={loStreamModel}
-                eyebrow="AI Learning Objectives"
-                activeTitle="Building your learning objectives"
-                completeTitle="Learning objectives are ready"
-                errorTitle="Learning objective generation stopped"
-                emptyOutputText="Preparing the material inventory and instructional structure..."
-              />
-            </div>
-          )}
-
-          {currentObjectives.length === 0 && (
-              <div className="objectives-setup">
-                <form onSubmit={handleSmartObjectiveSubmit} className="objective-command-box">
-                  <div className="objective-command-header">
-                    <div>
-                      <h4>Tell CREATE What You Want</h4>
-                      <p>
-                        Paste existing learning objectives, add instructions, or leave this blank to generate a complete LO set from the assigned materials.
-                      </p>
-                    </div>
-                    <div className="objective-intent-pill">
-                      {detectedCommandIntent}
+          {loWorkflowSessionId && (
+            <div ref={loStreamingListRef} className="objectives-list" role="region" aria-label="Learning objectives draft">
+              <div className="objectives-header">
+                <h4>Draft objectives</h4>
+                <span className="objective-stream-status" role="status">
+                  <Loader2 size={16} aria-hidden="true" />
+                  {loStreamStatus}
+                </span>
+              </div>
+              <div className="objectives-items">
+                {streamedDrafts.map((draft, index) => (
+                  <div className="objective-item" key={index}>
+                    <div className="objective-number">LO {index + 1}</div>
+                    <div className="objective-content objective-display">
+                      <div className="objective-main">
+                        <ObjectiveCardContent text={draft.text} metadata={draft} />
+                      </div>
                     </div>
                   </div>
+                ))}
+                {streamedDrafts.length === 0 && (
+                  <div className="objective-item" aria-hidden="true">
+                    <div className="objective-number">LO 1</div>
+                    <div className="objective-content objective-stream-placeholder">
+                      <span />
+                      <span />
+                      <span />
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
 
-                  {isGenerating ? (classifying ? (
-                      <div className="generating-state">
-                        <div className="loading-spinner"></div>
-                        <p>Processing your text to identify learning objectives...</p>
-                      </div>
-                  ) : null) : (
+          {currentObjectives.length === 0 && !loWorkflowSessionId && (
+            <div className="objectives-setup">
+              <form onSubmit={handleObjectiveEntrySubmit} className="objective-command-box">
+                <div className="objective-entry-modes" role="group" aria-label="How to add learning objectives">
+                  <button
+                    type="button"
+                    className={entryMode === 'generate' ? 'btn btn-primary' : 'btn btn-outline'}
+                    aria-pressed={entryMode === 'generate'}
+                    disabled={objectiveEntryBusy}
+                    onClick={() => setEntryMode('generate')}
+                  >
+                    <Sparkles size={16} />
+                    Generate with AI
+                  </button>
+                  <button
+                    type="button"
+                    className={entryMode === 'manual' ? 'btn btn-primary' : 'btn btn-outline'}
+                    aria-pressed={entryMode === 'manual'}
+                    disabled={objectiveEntryBusy}
+                    onClick={() => setEntryMode('manual')}
+                  >
+                    <Plus size={16} />
+                    Add Manually
+                  </button>
+                </div>
+
+                {isGenerating ? (classifying && (
+                  <div className="generating-state" role="status">
+                    <div className="loading-spinner"></div>
+                    <p>Processing your text to identify learning objectives...</p>
+                  </div>
+                )) : (
+                  <>
+                    <label className="objective-entry-field">
+                      <span className="input-label">
+                        {entryMode === 'manual' ? 'Learning objectives to add' : 'Instructions (optional)'}
+                      </span>
+                      <textarea
+                        className="textarea objective-command-textarea"
+                        rows={4}
+                        value={entryMode === 'manual' ? newObjective : textInput}
+                        onChange={event => {
+                          if (entryMode === 'manual') setNewObjective(event.target.value);
+                          else setTextInput(event.target.value);
+                        }}
+                        placeholder={entryMode === 'manual'
+                          ? 'Students will be able to explain key concepts…'
+                          : 'For example, focus on common misconceptions in the materials.'}
+                        disabled={objectiveEntryBusy}
+                      />
+                    </label>
+
+                    {entryMode === 'manual' ? (
                       <>
-                        <textarea
-                            className="textarea objective-command-textarea"
-                            placeholder={`Examples:
-- Leave this blank to generate a complete learning objective set from the uploaded materials.
-- Generate complete learning objectives from the uploaded materials.
-- Focus on the most important concepts, skills, and common misconceptions in the materials.
-- I already have these LOs: Students will be able to...
-- Make the objectives measurable and aligned with Bloom's taxonomy.`}
-                            rows={7}
-                            value={textInput}
-                            onChange={(e) => setTextInput(e.target.value)}
-                        />
-
-                        {detectedCommandIntent === 'Import pasted learning objectives' ? (
-                          <p className="objective-count-note">
-                            The number of learning objectives will match what you pasted.
+                        <small className="input-hint objective-command-hint">Enter one objective per line.</small>
+                        <label className="manual-enrichment-toggle">
+                          <input
+                            type="checkbox"
+                            checked={enrichManualAfterSave}
+                            onChange={event => setEnrichManualAfterSave(event.target.checked)}
+                            disabled={!materialsReadyForAI || objectiveEntryBusy}
+                          />
+                          <span>Use AI to add subpoints and link these objectives to assigned materials after saving</span>
+                        </label>
+                        <div className="form-actions">
+                          <button
+                            type="submit"
+                            className="btn btn-primary"
+                            disabled={objectiveEntryBusy || manualInputCount === 0}
+                          >
+                            <Plus size={16} />
+                            Add Objective{manualInputCount > 1 ? 's' : ''}
+                          </button>
+                        </div>
+                        {manualObjectives.length > 0 && (
+                            <div className="manual-objectives-preview">
+                              <h5>Learning Objectives to Save ({manualObjectives.length}):</h5>
+                              <div className="objectives-preview-list">
+                                {manualObjectives.map((objective, index) => (
+                                    <div key={index} className="preview-objective">
+                                      <span className="objective-number">LO {index + 1}</span>
+                                      <span className="objective-text">{objective}</span>
+                                      <button
+                                          type="button"
+                                          className="btn btn-ghost btn-sm"
+                                          onClick={() => handleRemoveManualObjective(index)}
+                                          disabled={objectiveEntryBusy}
+                                          title={questionsGenerating ? 'Cannot remove while generating questions' : 'Remove objective'}
+                                      >
+                                        <Trash2 size={14} />
+                                      </button>
+                                    </div>
+                                ))}
+                              </div>
+                              <div className="manual-actions">
+                                <button
+                                    type="button"
+                                    className="btn btn-primary"
+                                    onClick={handleSaveManualObjectives}
+                                    disabled={loading || objectiveEntryBusy}
+                                >
+                                  {enriching ? 'Linking to Materials...' : `Save ${manualObjectives.length} Objective${manualObjectives.length !== 1 ? 's' : ''}`}
+                                </button>
+                                <button
+                                    type="button"
+                                    className="btn btn-outline"
+                                    onClick={() => setManualObjectives([])}
+                                    disabled={objectiveEntryBusy}
+                                >
+                                  Clear All
+                                </button>
+                              </div>
+                            </div>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        {shouldImportObjectives ? (
+                          <p className="objective-count-note" role="status">
+                            CREATE detected pasted objectives. Import will keep the number you pasted.
                           </p>
                         ) : (
                           <fieldset className="objective-count-choice">
@@ -1264,36 +1395,21 @@ const LearningObjectives = ({
                             </label>
                           </fieldset>
                         )}
-
-                        <small className="input-hint objective-command-hint">
-                          {detectedCommandIntent === 'Import pasted learning objectives'
-                            ? 'CREATE detected pasted objectives and will cleanly import them.'
-                            : 'CREATE will use your instructions as guidance while staying grounded in the uploaded materials.'}
-                        </small>
-
+                        {!shouldImportObjectives && (
+                          <small className="input-hint objective-command-hint">
+                            Leave instructions blank to generate from the assigned materials.
+                          </small>
+                        )}
                         <div className="form-actions">
                           <button
                             type="submit"
                             className="btn btn-primary"
-                            disabled={
-                              isGenerating ||
-                              (
-                                detectedCommandIntent !== 'Import pasted learning objectives' &&
-                                (
-                                  !materialsReadyForAI ||
-                                  (
-                                    !autoRecommendObjectiveCount &&
-                                    (
-                                      targetObjectiveCount === '' ||
-                                      (typeof targetObjectiveCount === 'number' && (targetObjectiveCount < 1 || targetObjectiveCount > 20))
-                                    )
-                                  )
-                                )
-                              )
-                            }
+                            disabled={loading || objectiveEntryBusy || (!shouldImportObjectives && (
+                              !materialsReadyForAI || !hasValidObjectiveCount
+                            ))}
                           >
                             <Sparkles size={16} />
-                            {detectedCommandIntent === 'Import pasted learning objectives'
+                            {shouldImportObjectives
                               ? 'Import Learning Objectives'
                               : commandText
                                 ? 'Generate with Instructions'
@@ -1301,91 +1417,14 @@ const LearningObjectives = ({
                           </button>
                         </div>
                       </>
-                  )}
-                </form>
-
-                <div className="manual-section manual-section-compact">
-                  <div className="manual-form">
-                    <div className="manual-section-header">
-                      <h4>Add Manually</h4>
-                      <p>Paste one or more learning objectives. Put each objective on a separate line.</p>
-                    </div>
-
-                    <div className="objective-input-group">
-                      <textarea
-                          className="textarea"
-                          placeholder="Students will be able to explain key concepts...
-Students will be able to apply those concepts to a new example..."
-                          rows={4}
-                          value={newObjective}
-                          onChange={(e) => setNewObjective(e.target.value)}
-                      />
-                      <button
-                          type="button"
-                          className="btn btn-primary"
-                          onClick={handleAddManualObjective}
-                          disabled={!newObjective.trim()}
-                      >
-                        <Plus size={16} />
-                        Add Objective{parseManualObjectiveInput(newObjective).length > 1 ? 's' : ''}
-                      </button>
-                    </div>
-
-                    <label className="manual-enrichment-toggle">
-                      <input
-                        type="checkbox"
-                        checked={enrichManualAfterSave}
-                        onChange={(event) => setEnrichManualAfterSave(event.target.checked)}
-                        disabled={!materialsReadyForAI}
-                      />
-                      <span>
-                        Use AI to add subpoints and link these objectives to assigned materials after saving
-                      </span>
-                    </label>
-
-                    {manualObjectives.length > 0 && (
-                        <div className="manual-objectives-preview">
-                          <h5>Learning Objectives to Save ({manualObjectives.length}):</h5>
-                          <div className="objectives-preview-list">
-                            {manualObjectives.map((objective, index) => (
-                                <div key={index} className="preview-objective">
-                                  <span className="objective-number">LO {index + 1}</span>
-                                  <span className="objective-text">{objective}</span>
-                                  <button
-                                      className="btn btn-ghost btn-sm"
-                                      onClick={() => handleRemoveManualObjective(index)}
-                                      disabled={questionsGenerating}
-                                      title={questionsGenerating ? 'Cannot remove while generating questions' : 'Remove objective'}
-                                  >
-                                    <Trash2 size={14} />
-                                  </button>
-                                </div>
-                            ))}
-                          </div>
-                          <div className="manual-actions">
-                            <button
-                                className="btn btn-primary"
-                                onClick={handleSaveManualObjectives}
-                                disabled={loading || enriching}
-                            >
-                              {enriching ? 'Linking to Materials...' : `Save ${manualObjectives.length} Objective${manualObjectives.length !== 1 ? 's' : ''}`}
-                            </button>
-                            <button
-                                className="btn btn-outline"
-                                onClick={() => setManualObjectives([])}
-                                disabled={loading || enriching}
-                            >
-                              Clear All
-                            </button>
-                          </div>
-                        </div>
                     )}
-                  </div>
-                </div>
-              </div>
+                  </>
+                )}
+              </form>
+            </div>
           )}
 
-          {currentObjectives.length > 0 && (
+          {currentObjectives.length > 0 && !loWorkflowSessionId && (
               <div ref={objectiveResultsRef} className="objectives-list">
                 <div className="objectives-header">
                   <h4>Learning Objectives ({displayedObjectives.length})</h4>
@@ -1447,7 +1486,6 @@ Students will be able to apply those concepts to a new example..."
                     const metadata = objectiveData?.generationMetadata;
                     const sourceReferences = objectiveData?.generationMetadata?.sourceReferences || [];
                     const primaryReference = sourceReferences[0];
-                    const subpoints = metadata?.subpoints || [];
                     const canEnrichObjective = Boolean(objectiveData?._id)
                       && metadata?.isAIGenerated !== true;
                     const showEnrichmentTutorial = enrichmentTutorial.isActive
@@ -1566,35 +1604,7 @@ Students will be able to apply those concepts to a new example..."
                           ) : (
                               <div className="objective-display">
                                 <div className="objective-main">
-                                  {(metadata?.title || metadata?.sourceOutlineSection || metadata?.bloomLevel) && (
-                                    <div className="objective-metadata-header">
-                                      {metadata?.title && (
-                                        <h5>{metadata.title}</h5>
-                                      )}
-                                      <div className="objective-metadata-tags">
-                                        {metadata?.sourceOutlineSection && (
-                                          <span>{metadata.sourceOutlineSection}</span>
-                                        )}
-                                        {metadata?.bloomLevel && (
-                                          <span>{metadata.bloomLevel}</span>
-                                        )}
-                                        {metadata?.promptSource && (
-                                          <span>
-                                            Prompt: {metadata.promptSource}
-                                            {metadata.promptVersion ? ` v${metadata.promptVersion}` : ''}
-                                          </span>
-                                        )}
-                                      </div>
-                                    </div>
-                                  )}
-                                  <p>{objective}</p>
-                                  {subpoints.length > 0 && (
-                                    <ul className="objective-subpoints">
-                                      {subpoints.map((subpoint, subpointIndex) => (
-                                        <li key={subpointIndex}>{subpoint}</li>
-                                      ))}
-                                    </ul>
-                                  )}
+                                  <ObjectiveCardContent text={objective} metadata={metadata} />
                                   {primaryReference && (
                                     <button
                                       type="button"

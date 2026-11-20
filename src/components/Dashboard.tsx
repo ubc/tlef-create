@@ -60,13 +60,12 @@ const getQuizAction = (folder: Folder, quiz: FolderQuizSummary): DashboardAction
   // Existing content is still reviewable even if a material later fails or an
   // older progress flag was not updated. Never send that instructor backwards.
   if (questionCount > 0) {
-    const reviewed = Boolean(quiz.progress?.reviewCompleted);
     return {
       key: quiz._id, courseId: folder._id, courseName: folder.name, quizId: quiz._id, quizName,
-      step: reviewed ? 5 : 4,
-      title: reviewed ? 'Preview and export your Quiz' : 'Review generated questions',
-      detail: reviewed ? `${questionCount} reviewed questions can now be previewed or exported.` : `${questionCount} question${questionCount === 1 ? ' is' : 's are'} ready for review and editing.`,
-      buttonLabel: reviewed ? 'Preview & Export' : 'Continue Review', path: `${basePath}?tab=${reviewed ? 'preview' : 'review'}`
+      step: 5,
+      title: 'Preview and export your Quiz',
+      detail: `${questionCount} saved question${questionCount === 1 ? ' is' : 's are'} ready to preview.`,
+      buttonLabel: 'Preview & Export', path: `${basePath}?tab=preview`
     };
   }
 
@@ -110,32 +109,14 @@ const getQuizAction = (folder: Folder, quiz: FolderQuizSummary): DashboardAction
     };
   }
 
-  if (!quiz.progress?.questionsGenerated || questionCount === 0) {
-    return {
-      key: quiz._id, courseId: folder._id, courseName: folder.name, quizId: quiz._id, quizName, step: 3,
-      title: quiz.progress?.planGenerated ? 'Generate planned questions' : 'Build the AI Blueprint',
-      detail: quiz.progress?.planGenerated
-        ? 'Your Blueprint is ready to review before generation.'
-        : 'Choose the question mix and delivery format for this Quiz.',
-      buttonLabel: quiz.progress?.planGenerated ? 'Generate Questions' : 'Build Blueprint',
-      path: `${basePath}?tab=generation`
-    };
-  }
-
-  if (!quiz.progress?.reviewCompleted) {
-    return {
-      key: quiz._id, courseId: folder._id, courseName: folder.name, quizId: quiz._id, quizName, step: 4,
-      title: 'Review generated questions',
-      detail: `${questionCount} question${questionCount === 1 ? ' is' : 's are'} ready for review and editing.`,
-      buttonLabel: 'Continue Review', path: `${basePath}?tab=review`
-    };
-  }
-
   return {
-    key: quiz._id, courseId: folder._id, courseName: folder.name, quizId: quiz._id, quizName, step: 5,
-    title: 'Preview and export your Quiz',
-    detail: `${questionCount} reviewed question${questionCount === 1 ? '' : 's'} can now be previewed or exported.`,
-    buttonLabel: 'Preview & Export', path: `${basePath}?tab=preview`
+    key: quiz._id, courseId: folder._id, courseName: folder.name, quizId: quiz._id, quizName, step: 3,
+    title: quiz.progress?.planGenerated ? 'Generate planned questions' : 'Build the AI Blueprint',
+    detail: quiz.progress?.planGenerated
+      ? 'Your Blueprint is ready to review before generation.'
+      : 'Choose the question mix and delivery format for this Quiz.',
+    buttonLabel: quiz.progress?.planGenerated ? 'Generate Questions' : 'Build Blueprint',
+    path: `${basePath}?tab=generation`
   };
 };
 
@@ -162,19 +143,6 @@ const formatTimeSaved = (minutes: number) => {
   const hours = Math.floor(minutes / 60);
   const remainingMinutes = minutes % 60;
   return remainingMinutes === 0 ? `${hours}h` : `${hours}h ${remainingMinutes}m`;
-};
-
-const formatLastActivity = (value?: string) => {
-  if (!value) return 'No recent activity';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return 'No recent activity';
-  const today = new Date();
-  const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
-  const valueStart = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-  const dayDifference = Math.round((todayStart - valueStart) / 86_400_000);
-  if (dayDifference === 0) return 'Updated today';
-  if (dayDifference === 1) return 'Updated yesterday';
-  return `Updated ${date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
 };
 
 const Dashboard = () => {
@@ -267,7 +235,7 @@ const Dashboard = () => {
       (action, index, all) => all.findIndex(candidate => candidate.key === action.key) === index
     ).slice(0, 3);
 
-    return { totalQuizzes, totalQuestions, totalMinutes: totalQuestions * 5, sortedFolders, primaryAction, attentionActions: uniqueAttentionActions };
+    return { totalQuizzes, totalQuestions, totalMinutes: totalQuestions * 5, primaryAction, attentionActions: uniqueAttentionActions };
   }, [folders]);
 
   const firstName = user?.displayName?.trim().split(/\s+/)[0];
@@ -291,7 +259,7 @@ const Dashboard = () => {
         <div>
           <span className="dashboard-eyebrow">Instructor workspace</span>
           <h1>{firstName ? `Welcome back, ${firstName}` : 'Your CREATE workspace'}</h1>
-          <p>Continue a Quiz, resolve unfinished work, or open any course.</p>
+          <p>Continue a Quiz or check what needs attention.</p>
         </div>
       </header>
 
@@ -325,10 +293,12 @@ const Dashboard = () => {
                       <span className="dashboard-course-context">{dashboardData.primaryAction.courseName}{dashboardData.primaryAction.quizName ? ` · ${dashboardData.primaryAction.quizName}` : ''}</span>
                       <h3>{dashboardData.primaryAction.title}</h3><p>{dashboardData.primaryAction.detail}</p>
                     </div>
-                    <span className="dashboard-step-badge">Step {dashboardData.primaryAction.step} of 5</span>
+                    <span className="dashboard-step-badge">
+                      {dashboardData.primaryAction.step === 5 ? 'Complete' : `Step ${dashboardData.primaryAction.step} of 5`}
+                    </span>
                   </div>
-                  <div className="dashboard-progress" aria-label={`Step ${dashboardData.primaryAction.step} of 5`}>
-                    {[1, 2, 3, 4, 5].map(step => <span key={step} className={step < dashboardData.primaryAction!.step ? 'is-complete' : step === dashboardData.primaryAction!.step ? 'is-current' : ''} />)}
+                  <div className="dashboard-progress" aria-hidden="true">
+                    {[1, 2, 3, 4, 5].map(step => <span key={step} className={dashboardData.primaryAction!.step === 5 || step < dashboardData.primaryAction!.step ? 'is-complete' : step === dashboardData.primaryAction!.step ? 'is-current' : ''} />)}
                   </div>
                   <div className="dashboard-resume-action">
                     <div><strong>Your next step</strong><small>You can revisit any earlier step from the Quiz workspace.</small></div>
@@ -336,25 +306,6 @@ const Dashboard = () => {
                   </div>
                 </div>
               )}
-            </section>
-
-            <section className="dashboard-panel dashboard-courses-panel">
-              <div className="dashboard-panel-heading"><h2>Your courses</h2><p>Open a course or follow its current recommended action.</p></div>
-              <div className="dashboard-course-list">
-                {dashboardData.sortedFolders.map(folder => {
-                  const action = getCourseAction(folder);
-                  const quizCount = folder.quizzes?.length ?? folder.stats?.totalQuizzes ?? 0;
-                  const questionCount = getCourseQuestionCount(folder);
-                  const readyMaterials = getReadyMaterialCount(folder);
-                  return (
-                    <article className="dashboard-course-row" key={folder._id}>
-                      <button type="button" className="dashboard-course-name" onClick={() => navigate(`/course/${folder._id}`)}><strong>{folder.name}</strong><small>{formatLastActivity(getCourseTimestamp(folder))} · {readyMaterials} material{readyMaterials === 1 ? '' : 's'} ready</small></button>
-                      <div className="dashboard-course-counts">{quizCount} {quizCount === 1 ? 'Quiz' : 'Quizzes'} · {questionCount} question{questionCount === 1 ? '' : 's'}</div>
-                      <button type="button" className="dashboard-text-button" onClick={() => navigate(action.path)}>{action.step === 5 ? 'Open' : 'Continue'} <ArrowRight size={15} /></button>
-                    </article>
-                  );
-                })}
-              </div>
             </section>
           </main>
 

@@ -376,7 +376,7 @@
         "H5PEditor.ShowWhen-1.0",
         "H5PEditor.VerticalTabs-1.3"
       ],
-      "sha256": "a724ac90172e90ceebf84d69d083ab2b972f28e153e5236f13eba3fc391618dd",
+      "sha256": "ef6f0a7e6b52861ad407d37a0266b90f5f64b6c6d5ee7148d7758b48ca2209f1",
       "problems": []
     },
     "H5P.Dictation-1.4": {
@@ -660,7 +660,7 @@
       "runnable": true,
       "coreApi": null,
       "dependencies": [],
-      "sha256": "7b47ccb006b99071e2c0d25c8a55be49050a86d0a4ce81742cf7fe865ded1adb",
+      "sha256": "3020548771f412275c00866964f8574ba85572357b095ec43dc473ff49806180",
       "problems": []
     },
     "H5P.IVHotspot-1.2": {
@@ -943,7 +943,7 @@
         "H5PEditor.RangeList-1.0",
         "H5PEditor.ShowWhen-1.0"
       ],
-      "sha256": "2078ac11cfd404a1f7d7eed7cd10f6c8dd4bdab37c9fa0578aea297893922cdd",
+      "sha256": "72756ed96c2546d73f4fc8d8e133acee17872e34dbef58e6e1ce72937460367b",
       "problems": []
     },
     "H5P.Nil-1.0": {
@@ -1112,7 +1112,7 @@
         "H5PEditor.SingleChoiceSetTextualEditor-1.0",
         "H5PEditor.VerticalTabs-1.3"
       ],
-      "sha256": "d91738dab3734334e0697184b5d8d7fd1f9214360e0d9a3f1e62141d88929b74",
+      "sha256": "5467d28ea166344fd7c39d85cb67f760222ca8aaae9dc4b4f8a14cc5d8ef46a8",
       "problems": [],
       "source": "https://hub-api.h5p.org/v1/content-types/H5P.ThreeImage",
       "archiveSha256": "f683c04750f08d5349f0bf484c5a3438e8bb382a26277570d4a01460169d8818"
@@ -1786,7 +1786,7 @@
       "runnable": false,
       "coreApi": null,
       "dependencies": [],
-      "sha256": "faf669f15dd6cb4d91644e3be2215ed18f82f13d2b3efa992b67ccdaf1be4303",
+      "sha256": "a41d98b3ac74233d838f0aca191c4bd65ce9ad8a75e36ce7d2446964a0555a45",
       "problems": []
     },
     "jQuery.ui-1.10": {
@@ -1889,7 +1889,7 @@
         "H5PEditor.ThreeDModelLoader-1.0",
         "H5PEditor.VerticalTabs-1.3"
       ],
-      "sha256": "874ed13af2569896daf55b342d60dad16ae42e9559b43bb8e7ca99d5bde29ada",
+      "sha256": "399092a61b0a0f60070f478aaa2b3c0d513489f15879dd250ab51d5b79d1c45e",
       "problems": [],
       "source": "https://hub-api.h5p.org/v1/content-types/H5P.ARScavenger",
       "archiveSha256": "6499764b0465e53bc8d1cf31f989698c060f765a4bb9074944c5825d8bb297a5"
@@ -2087,7 +2087,7 @@
         "H5PEditor.ImageMultipleHotspotQuestion-1.0",
         "H5PEditor.Wizard-1.2"
       ],
-      "sha256": "3f0b010f0f5ae93ce9aceed66a13d185db818c1082a0c847259cf51c1a3857a2",
+      "sha256": "3cc5afe4bcc211dd4b9658849fe16e2a60af36d088283e9b57a7df624c7ca515",
       "problems": [],
       "source": "https://hub-api.h5p.org/v1/content-types/H5P.ImageMultipleHotspotQuestion",
       "archiveSha256": "c7eaeccabcffa0ebbd5af8a7efd7f1df72ec788a63a9c5c2e9fd17fa96ef24ac"
@@ -2157,7 +2157,7 @@
         "H5PEditor.VerticalTabs-1.3",
         "jQuery.ui-1.10"
       ],
-      "sha256": "72d2d0a3a540ab9f183ff95a00927631826f423cdc1fbf1ea47b835c5b63a586",
+      "sha256": "10c2bd8adb4a39766bd7ddfe88290d02d3048410839da7182cf988e61cb031ea",
       "problems": [],
       "source": "https://hub-api.h5p.org/v1/content-types/H5P.ImageSequencing",
       "archiveSha256": "651a8d160c1362184cc159cfbd0b996d9601f61e733a7558ccc5a4cc1967bf3a"
@@ -2412,10 +2412,11 @@
         "H5PEditor.KewArCode-1.0",
         "H5PEditor.ShowWhen-1.0"
       ],
-      "sha256": "89c2da861df9c6fe4acc2ebdd42d4bb1f1bb93c2700135d4ccf7a54b001cd5a1",
+      "sha256": "1c23bd1c6ba1ebf9aafde718571930105fd96d6d53aa84214e15d2a5bd053e97",
       "problems": [],
       "source": "https://hub-api.h5p.org/v1/content-types/H5P.KewArCode",
-      "archiveSha256": "e38c1a1d6fc0690954dd4d34c6150319ab53597c93aee3a50810aa1ad4d39a5f"
+      "archiveSha256": "e38c1a1d6fc0690954dd4d34c6150319ab53597c93aee3a50810aa1ad4d39a5f",
+      "createPatch": "create-kewar-utf8"
     },
     "H5PEditor.KewArCode-1.0": {
       "machineName": "H5PEditor.KewArCode",
@@ -2539,7 +2540,7 @@
         "H5PEditor.ShowWhen-1.0",
         "H5PEditor.ThreeImage-0.5"
       ],
-      "sha256": "ea19164e228bb7b1e85d35dfb8fe331da30dd62a55ea7f2708bb2355ab590e00",
+      "sha256": "47d3113af755153d33939b5ce690cc0f95fc4aff9be159ef4e9cdb9c05a64200",
       "problems": [],
       "source": "https://hub-api.h5p.org/v1/content-types/H5P.ThreeImage",
       "archiveSha256": "f683c04750f08d5349f0bf484c5a3438e8bb382a26277570d4a01460169d8818"

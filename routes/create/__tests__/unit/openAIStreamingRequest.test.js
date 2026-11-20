@@ -1,6 +1,7 @@
 import { describe, expect, test } from '@jest/globals';
 import llmService from '../../services/llmService.js';
 import {
+  splitCacheablePrompt,
   buildOpenAIIncompleteResponseError,
   buildOpenAIStreamingRequest,
   extractResponsesOutputText,
@@ -174,5 +175,33 @@ describe('course prompt AI review parsing', () => {
     expect(() => parseCoursePromptReviewResponse('Looks good.')).toThrow(
       'Prompt review did not return a JSON object'
     );
+  });
+});
+
+describe('cacheable instructions and native function tools', () => {
+  const tools = [{ name: 'finish', description: 'Final decision.', parameters: { type: 'object', properties: { reply: { type: 'string' } } } }];
+  test('puts stable instructions first with a cache key on the official Responses API', () => {
+    const request = buildOpenAIStreamingRequest({ model: 'gpt-6-luna', prompt: 'turn data', maxTokens: 100, useResponsesApi: true,
+      jsonMode: true, instructions: 'stable rules', promptCacheKey: 'create-studio-agent-tools-v1', tools, officialEndpoint: true });
+    expect(request).toMatchObject({ instructions: 'stable rules', input: 'turn data', prompt_cache_key: 'create-studio-agent-tools-v1',
+      tool_choice: 'required', parallel_tool_calls: false, tools: [{ type: 'function', name: 'finish', strict: false }] });
+    // A forced JSON text format cannot be combined with function tools.
+    expect(request.text).toBeUndefined();
+  });
+  test('uses a system message and omits the cache key on a third-party chat endpoint', () => {
+    const request = buildOpenAIStreamingRequest({ model: 'local-model', prompt: 'turn data', maxTokens: 100, useResponsesApi: false,
+      instructions: 'stable rules', promptCacheKey: 'k', tools });
+    expect(request.messages).toEqual([{ role: 'system', content: 'stable rules' }, { role: 'user', content: 'turn data' }]);
+    expect(request.prompt_cache_key).toBeUndefined();
+    expect(request.tools[0]).toMatchObject({ type: 'function', function: { name: 'finish' } });
+  });
+});
+
+describe('cache boundary split', () => {
+  test('rules before the marker become instructions and the item data stays in the prompt', () => {
+    expect(splitCacheablePrompt('STABLE RULES\n\nITEM DATA\n\nper item', 'ITEM DATA'))
+      .toEqual({ instructions: 'STABLE RULES', prompt: 'ITEM DATA\n\nper item' });
+    expect(splitCacheablePrompt('no marker here', 'ITEM DATA')).toEqual({ instructions: '', prompt: 'no marker here' });
+    expect(splitCacheablePrompt('ITEM DATA first', 'ITEM DATA')).toEqual({ instructions: '', prompt: 'ITEM DATA first' });
   });
 });

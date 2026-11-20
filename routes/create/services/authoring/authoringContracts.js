@@ -127,7 +127,7 @@ const teachingPlanSummary = snapshot => snapshot ? {
 export const versionSummary = version => ({
   id: String(version._id), number: version.number, parentId: version.parentId ? String(version.parentId) : null,
   restoredFromId: version.restoredFromId ? String(version.restoredFromId) : null,
-  contentId: version.contentId, title: version.title, summary: version.summary, changes: version.changes,
+  contentId: version.contentId, library: version.library, title: version.title, summary: version.summary, changes: version.changes,
   representation: version.representation, state: version.state, createdAt: version.createdAt,
   reviewSummary: version.reviewSummary || null, sourceReferences: version.sourceReferences || [],
   teachingPlan: teachingPlanSummary(version.snapshot),
@@ -135,5 +135,6 @@ export const versionSummary = version => ({
   questions: (version.snapshot?.questions || []).map((q, index) => ({ id: String(q._id), index: index + 1,
     type: q.type, text: q.questionText, explanation: q.explanation,
     reviewSummary: q.generationMetadata?.reviewSummary || null,
+    ...(q.generationMetadata?.reviewFlags?.issues?.length ? { reviewFlags: q.generationMetadata.reviewFlags } : {}),
     sourceReferences: q.generationMetadata?.sourceReferences || [] }))
 });

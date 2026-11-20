@@ -1,3 +1,4 @@
+import { assertMaterialImagePrintableExport } from './materialImageExportPolicy.js';
 /**
  * PDF Export Service
  * Handles PDF generation for quiz exports.
@@ -6,15 +7,30 @@ import PDFDocument from 'pdfkit';
 import { createWriteStream } from 'fs';
 import { fileURLToPath } from 'url';
 import { normalizeOptionLabels } from './exportUtils.js';
+import { usesStructuredActivityNotes, structuredActivityQuestionBlocks, structuredActivityAnswerBlocks } from './structuredTextExport.js';
 
 const PDF_FONTS = {
   'Export-Regular': fileURLToPath(new URL('../assets/fonts/DejaVuSans.ttf', import.meta.url)),
   'Export-Bold': fileURLToPath(new URL('../assets/fonts/DejaVuSans-Bold.ttf', import.meta.url)),
-  'Export-Italic': fileURLToPath(new URL('../assets/fonts/DejaVuSans-Oblique.ttf', import.meta.url))
+  'Export-Italic': fileURLToPath(new URL('../assets/fonts/DejaVuSans-Oblique.ttf', import.meta.url)),
+  'Export-CJK': fileURLToPath(new URL('../assets/fonts/NotoSansSC-Regular.otf', import.meta.url))
 };
+const needsCJKFont = text => /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u3000-\u303f\uff00-\uffef]/u.test(text);
 
 function registerExportFonts(doc) {
   for (const [name, filename] of Object.entries(PDF_FONTS)) doc.registerFont(name, filename);
+  // Keep existing Latin typography. Both the measurement and output documents
+  // select the same portable fallback only for a line containing CJK text.
+  const setFont = doc.font.bind(doc);
+  const writeText = doc.text.bind(doc);
+  let currentFont = 'Export-Regular';
+  doc.font = (name, ...args) => { currentFont = name; return setFont(name, ...args); };
+  doc.text = (text, ...args) => {
+    if (typeof text !== 'string' || !needsCJKFont(text)) return writeText(text, ...args);
+    setFont('Export-CJK');
+    try { return writeText(text, ...args); }
+    finally { setFont(currentFont); }
+  };
 }
 
 function getMultipleChoiceMode(question) {
@@ -33,8 +49,17 @@ function addIndentedLines(doc, lines, indent = 20, fontSize = 9) {
   });
 }
 
+function addStructuredBlocks(doc, blocks) {
+  for (const block of blocks) {
+    doc.fontSize(10).font('Export-Bold').text(block.title, { indent: 20 });
+    doc.moveDown(0.2);
+    addIndentedLines(doc, block.lines, 25, 9);
+    doc.moveDown(0.3);
+  }
+}
+
 function replaceBlankMarkers(text = '') {
-  return String(text).replace(/\$\$/g, '________');
+  return String(text).replace(/\$\$|_{3,}/g, '________');
 }
 
 function removeMarkTheWordsAnswerMarkers(text = '') {
@@ -88,7 +113,7 @@ function renderQuestion(doc, question, questionNumber, type) {
   // Add answers if needed
   if (type === 'answers' || type === 'combined') {
     doc.moveDown(0.5);
-    doc.fontSize(10).font('Export-Bold').fillColor('#2563eb').text('Answer:', { continued: false });
+    doc.fontSize(10).font('Export-Bold').fillColor('#2563eb').text(usesStructuredActivityNotes(question.type) ? 'Activity notes:' : 'Answer:', { continued: false });
     doc.font('Export-Regular').fillColor('#000000');
     addAnswerContent(doc, question);
   }
@@ -98,6 +123,7 @@ function renderQuestion(doc, question, questionNumber, type) {
 }
 
 export async function createPDFExport(quiz, outputPath, type) {
+  assertMaterialImagePrintableExport(quiz);
   return new Promise((resolve, reject) => {
     try {
       const doc = new PDFDocument({
@@ -207,7 +233,10 @@ export async function createPDFExport(quiz, outputPath, type) {
  * Add question-specific content to PDF.
  */
 export function addQuestionContent(doc, question) {
-  if (question.type === 'multiple-choice') {
+  const blocks = structuredActivityQuestionBlocks(question);
+  if (blocks) {
+    addStructuredBlocks(doc, blocks);
+  } else if (question.type === 'multiple-choice') {
     const options = question.content?.options || [];
     const optionTexts = normalizeOptionLabels(options.map(option => option.text));
     doc.fontSize(10).font('Export-Regular').text('Options:', { underline: true });
@@ -235,7 +264,7 @@ export function addQuestionContent(doc, question) {
     doc.fontSize(10).text('A. True', { indent: 20 });
     doc.moveDown(0.2);
     doc.fontSize(10).text('B. False', { indent: 20 });
-  } else if (question.type === 'cloze') {
+  } else if (question.type === 'cloze' || question.type === 'advanced-blanks') {
     const textWithBlanks = question.content?.textWithBlanks || question.questionText;
     doc.fontSize(10).font('Export-Regular').text('Fill in the blanks:', { underline: true });
     doc.moveDown(0.3);
@@ -281,6 +310,19 @@ export function addQuestionContent(doc, question) {
     doc.fontSize(10).font('Export-Regular').text('Front:', { underline: true });
     doc.moveDown(0.3);
     doc.fontSize(10).text(front, { indent: 20 });
+  } else if (question.type === 'flashcards') {
+    doc.fontSize(10).font('Export-Regular').text('Cards:', { underline: true });
+    doc.moveDown(0.3);
+    (question.content?.cards || []).forEach((card, index) => {
+      doc.fontSize(10).font('Export-Regular').text(`${index + 1}. ${card.question || ''}`, { indent: 20 });
+      if (card.tip) doc.fontSize(9).text(`Hint: ${card.tip}`, { indent: 30 });
+      doc.moveDown(0.2);
+    });
+  } else if (question.type === 'find-the-words') {
+    doc.fontSize(10).font('Export-Regular').text('Words to find:', { underline: true });
+    doc.moveDown(0.3);
+    addIndentedLines(doc, question.content?.wordList || [], 20, 10);
+    doc.fontSize(9).font('Export-Italic').text('The word-search grid is generated in the interactive H5P activity.', { indent: 20 });
   } else if (question.type === 'guess-the-answer') {
     doc.fontSize(10).font('Export-Regular').text('Self-check prompt:', { underline: true });
     doc.moveDown(0.3);
@@ -344,7 +386,10 @@ export function addQuestionContent(doc, question) {
  * Add answer content to PDF.
  */
 export function addAnswerContent(doc, question) {
-  if (question.type === 'multiple-choice') {
+  const blocks = structuredActivityAnswerBlocks(question);
+  if (blocks) {
+    addStructuredBlocks(doc, blocks);
+  } else if (question.type === 'multiple-choice') {
     const options = question.content?.options || [];
     const optionTexts = normalizeOptionLabels(options.map(option => option.text));
     const correctOptions = options.filter(opt => opt.isCorrect);
@@ -383,7 +428,7 @@ export function addAnswerContent(doc, question) {
   } else if (question.type === 'true-false') {
     const answer = String(question.correctAnswer).toLowerCase() === 'true' ? 'True' : 'False';
     doc.fontSize(10).text(answer, { indent: 20 });
-  } else if (question.type === 'cloze') {
+  } else if (question.type === 'cloze' || question.type === 'advanced-blanks') {
     const correctAnswers = question.content?.correctAnswers || [];
     if (correctAnswers.length > 0) {
       correctAnswers.forEach((answer, idx) => {
@@ -409,6 +454,13 @@ export function addAnswerContent(doc, question) {
     doc.fontSize(10).text('Back:', { underline: true });
     doc.moveDown(0.3);
     doc.fontSize(10).text(back, { indent: 20 });
+  } else if (question.type === 'flashcards') {
+    (question.content?.cards || []).forEach((card, index) => {
+      doc.fontSize(10).text(`Card ${index + 1}: ${card.question || ''} — ${card.answer || ''}`, { indent: 20 });
+      doc.moveDown(0.2);
+    });
+  } else if (question.type === 'find-the-words') {
+    doc.fontSize(10).text(`Target words: ${(question.content?.wordList || []).join(', ')}`, { indent: 20 });
   } else if (question.type === 'guess-the-answer') {
     const solution = question.content?.solutionText || question.correctAnswer;
     doc.fontSize(10).text(solution || 'N/A', { indent: 20 });

@@ -77,3 +77,12 @@ test('evidence refresh completes before the second draft and preserves its scope
   expect(result.instructorPrompt).toBe(config.customPrompt);
   expect(result.customPrompt).toContain('New hypothetical examples');
 });
+test('only the final attempt asks generation to keep a doubted draft as flagged', async () => {
+  const generate = jest.fn().mockRejectedValueOnce(invalid('ANSWER_INVALID')).mockResolvedValue({ saved: true });
+  await generateWithRework({ config, generate, onAttempt: async () => {}, enabled: true });
+  expect(generate.mock.calls[0][0].reviewAdvisory).toBeUndefined();
+  expect(generate.mock.calls[1][0].reviewAdvisory).toBe(true);
+  const single = jest.fn().mockResolvedValue({ saved: true });
+  await generateWithRework({ config, generate: single, onAttempt: async () => {}, enabled: false });
+  expect(single.mock.calls[0][0].reviewAdvisory).toBe(true);
+});

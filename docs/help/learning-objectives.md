@@ -6,7 +6,7 @@ Learning Objectives are Step 2 of the Learning Object workflow. The step becomes
 
 ## Generate objectives from materials
 
-Assign and finish processing the relevant materials first. Leave the instruction box blank to ask CREATE for a complete, non-overlapping set, or add a focus, constraints, audience, desired level, or objectives that must be retained. CREATE analyzes document structure, evidence breadth, and Bloom's taxonomy before recommending objectives.
+Assign and finish processing the relevant materials first. In the Objectives form, select **Generate with AI**. Leave **Instructions (optional)** blank to ask CREATE for a complete, non-overlapping set, or add a focus, constraints, audience, desired level, or objectives that must be retained. CREATE analyzes document structure, evidence breadth, and Bloom's taxonomy before recommending objectives.
 
 Generation is a draft, not approval. Check every objective against the intended curriculum and the source material.
 
@@ -18,15 +18,15 @@ If replacement fails, inspect the existing Learning Objectives and Review tabs b
 
 ## Understand the generation log
 
-The **Live generation log** explains what CREATE is doing before model text appears. It first resolves generation settings, reads the assigned material chunks, builds a source inventory, groups related sections into instructional clusters, and cleans document noise into a teaching-focused digest. The log reports safe aggregate results such as section, chunk, cluster, and topic counts; it does not display course source text or private model reasoning.
+Before the first card appears, the status changes as CREATE reads the assigned materials, organizes teaching topics, and begins drafting. The placeholder card stays visible until the first title or objective text arrives.
 
-When drafting starts, the same log adds a **Live model draft** section. After the draft returns, CREATE checks whether the required source sections are covered and may run a targeted repair pass before saving the objectives. A long preparation stage does not by itself mean generation is stuck, but an error event in the log identifies the stage that needs attention.
+When you generate your first set, **Learning Objectives** displays draft cards as titles, objective text, and subpoints arrive. CREATE may revise these cards during its coverage check. After saving, the final cards show the available source references and editing actions. If generation stops, check the error above the form. Your instructions stay in the form so you can adjust them and retry.
 
 GPT-5 models use one output budget for both internal reasoning and the visible objective JSON. CREATE reserves a larger budget for these models. If OpenAI reports that the first request exhausted that budget before completing the draft, CREATE clears the incomplete draft and retries once with more room. If the retry also stops, check the visible error, try a processed-material subset, or select another configured model rather than repeatedly submitting the same request.
 
 ## Add existing or manual objectives
 
-Paste existing objectives into the generation instructions when you want the model to preserve or refine a provided set. Use **Add Manually** when wording must be stored exactly as entered. Manual entry is also useful when a required objective is not stated explicitly in the uploaded material.
+In the same Objectives form, switch to **Add Manually** to keep your own wording. Enter one objective per line, choose **Add Objective** or **Add Objectives**, then save the list. Manual entry is available while assigned materials are still processing. With processed materials, you can choose whether AI adds subpoints and links to source evidence after saving. Switch back to **Generate with AI** to draft from sources or select **Import Learning Objectives** when CREATE detects objectives pasted into the instructions.
 
 When objectives already exist, select **Add New** to open the complete manual editor. Enter the objective text, optionally select Remember, Understand, Apply, Analyze, Evaluate, or Create, and add, edit, or remove custom subpoints before saving. The new objective is not written to the course until **Add Learning Objective** succeeds. Editing an existing objective opens the same fields.
 

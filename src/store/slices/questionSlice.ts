@@ -87,7 +87,7 @@ const questionSlice = createSlice({
       if (index === -1) state.questionsByQuiz[quizId].push(question);
       else state.questionsByQuiz[quizId][index] = question;
     },
-    setQuestionsGenerating: (state, action: PayloadAction<{ quizId: string; generating: boolean }>) => {
+    setQuestionsGenerating: (state, action: PayloadAction<{ quizId: string; generating: boolean; publishedCount?: number }>) => {
       const { quizId, generating } = action.payload;
       state.generatingByQuiz[quizId] = generating;
     },
