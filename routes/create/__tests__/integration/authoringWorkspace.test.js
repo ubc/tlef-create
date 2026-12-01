@@ -459,7 +459,8 @@ describe('durable Studio authoring', () => {
     });
     assess.mockResolvedValueOnce({ ready: false, reply: 'Choose a learner group.', clarification: [{
       question: 'Which learner group?', options: ['Introductory learners', 'Advanced learners'], selectionMode: 'single', allowCustomInput: true }] });
-    const created = await createAuthoringSession(f.owner, { ...f.body, instructions: 'Create 2 practice questions about evaporation.' });
+    // Build activity skips clarification; a request held for review still asks.
+    const created = await createAuthoringSession(f.owner, { ...f.body, instructions: 'Create 2 practice questions about evaporation. Let me review the plan first.' });
     const waiting = await settle(f.owner, created.id);
     expect(waiting.status).toBe('awaiting_requirements'); expect(start).not.toHaveBeenCalled();
     const card = waiting.messages.findLast(message => message.clarification.length);
@@ -467,17 +468,17 @@ describe('durable Studio authoring', () => {
       clarificationAnswers: { messageId: card.id, answers: [{ questionIndex: 0, selectedOptions: ['Introductory learners'] }] } };
     await authoringCommand(f.owner, created.id, 'message', body);
     const finished = await settle(f.owner, created.id);
-    expect(finished.workflow).toMatchObject({ target: 'questions', autoContinue: true });
+    expect(finished.workflow).toMatchObject({ target: 'plan', autoContinue: false });
     expect(finished.mode).toBe('build');
     expect(finished.run.error || '').toBe('');
-    expect(finished.error).toBe(''); expect(finished.status).toBe('ready');
+    expect(finished.error).toBe(''); expect(finished.status).toBe('awaiting_approval');
     expect(finished.teachingRequirements.fields.questionCount.value).toBe(2);
-    expect(approve).toHaveBeenCalledTimes(1);
+    expect(approve).not.toHaveBeenCalled();
     const stored = await Run.findOne({ owner: f.owner, requestId: body.requestId });
     expect(stored.input.text).toContain('Which learner group? Introductory learners');
     expect(stored.input.text).not.toContain('FORGED');
     await authoringCommand(f.owner, created.id, 'message', body);
-    expect(approve).toHaveBeenCalledTimes(1); expect(start).toHaveBeenCalledTimes(1);
+    expect(approve).not.toHaveBeenCalled(); expect(start).toHaveBeenCalledTimes(1);
     await expect(authoringCommand(f.owner, created.id, 'message', { ...body, requestId: randomUUID(), revision: finished.revision }))
       .rejects.toMatchObject({ code: 'AUTHORING_CLARIFICATION_STALE' });
   });
@@ -737,27 +738,33 @@ describe('durable Studio authoring', () => {
     const f = await fixture();
     assess.mockResolvedValueOnce({ ready: false, reply: 'Confirm the question count.',
       clarification: [{ question: 'How many questions?', options: ['10 questions', '15 questions'] }] });
-    const created = await createAuthoringSession(f.owner, { ...f.body, instructions: 'Create 10 questions on the water cycle.' });
+    const created = await createAuthoringSession(f.owner, { ...f.body, instructions: 'Create 10 questions on the water cycle. Let me review the plan first.' });
     const waiting = await settle(f.owner, created.id);
     expect(waiting.teachingRequirements.fields.questionCount.value).toBe(10);
     start.mockRejectedValueOnce(new Error('Temporary planning dispatch failure'));
     await authoringCommand(f.owner, waiting.id, 'message', { requestId: randomUUID(), revision: waiting.revision,
       text: 'Build 15 introductory questions on the water cycle.' });
-    const failed = await settle(f.owner, created.id);
-    const failedRun = await Run.findById(failed.run.id);
-    expect(failed.status).toBe('needs_attention'); expect(failed.assistant).toBeNull();
+    // Build activity resumes the failed dispatch itself, exactly as Resume task would,
+    // and never shows needs-attention in between.
+    let recovered = await settle(f.owner, created.id);
+    for (let i = 0; i < 100 && recovered.run.status !== 'succeeded'; i++) {
+      expect(recovered.status).not.toBe('needs_attention');
+      recovered = await settle(f.owner, created.id);
+    }
+    const runs = await Run.find({ sessionId: created.id }).sort({ _id: 1 });
+    const failedRun = runs.find(run => run.status === 'failed');
     expect(failedRun.continuePlanning).toBe(true); expect(failedRun.checkpoint).toBe('dispatch_planning');
-    expect(failed.teachingRequirements.fields.questionCount.value).toBe(15);
-    expect(agent).toHaveBeenCalledTimes(2); expect(assess).toHaveBeenCalledTimes(2);
-    await authoringCommand(f.owner, failed.id, 'retry', { requestId: randomUUID(), revision: failed.revision });
-    const recovered = await settle(f.owner, failed.id);
-    expect(recovered.error).toBe(''); expect(recovered.status).toBe('awaiting_approval');
+    const resumed = runs.find(run => run.requestId === `auto-resume-${failedRun._id}-1`);
+    expect(resumed).toMatchObject({ kind: 'retry' }); expect(resumed.input.resumeRunId).toBe(String(failedRun._id));
+    expect((await Session.findById(created.id)).workflow.automaticRunResumes).toBe(1);
+    expect(recovered.error).toBe('');
     expect(recovered.teachingRequirements.fields.questionCount.value).toBe(15);
-    expect((await Session.findById(failed.id)).requirementAnswers.map(answer => answer.text)).toEqual(['Build 15 introductory questions on the water cycle.']);
+    expect((await Session.findById(created.id)).requirementAnswers.map(answer => answer.text)).toEqual(['Build 15 introductory questions on the water cycle.']);
     expect(start).toHaveBeenCalledTimes(2);
     expect(start.mock.calls.at(-1)[2].teachingRequirements.fields.questionCount.value).toBe(15);
-    expect(agent).toHaveBeenCalledTimes(2); expect(assess).toHaveBeenCalledTimes(2);
-    expect(complete).not.toHaveBeenCalled(); expect(approve).not.toHaveBeenCalled();
+    // The resume pays for no second agent turn; an autonomous build asks no clarification.
+    expect(agent).toHaveBeenCalledTimes(2); expect(assess).toHaveBeenCalledTimes(1);
+    expect(complete).not.toHaveBeenCalled();
   });
   test('saves owner-visible clarification choices without changing the plan or approving generation', async () => {
     const f = await fixture();
@@ -1006,6 +1013,34 @@ describe('durable Studio authoring', () => {
     expect((await Run.findById(run._id)).status).toBe('interrupted');
     expect(complete).not.toHaveBeenCalled();
   });
+  test('an autonomous Build activity task resumes an interrupted model call itself, at most twice', async () => {
+    const f = await fixture(); const initial = await ready(f);
+    await Session.updateOne({ _id: initial.id }, { $set: { 'workflow.autonomous': true, mode: 'build' } });
+    const interrupt = async () => {
+      const session = await Session.findById(initial.id);
+      const run = await Run.create({ owner: f.owner, sessionId: initial.id, requestId: randomUUID(), kind: 'message',
+        input: { text: 'Make question 1 harder.', requestId: randomUUID(), revision: session.revision },
+        baseVersionId: session.currentVersionId, status: 'running', admitted: true, checkpoint: 'model_call', leaseToken: 'old', leaseUntil: new Date(0) });
+      await Session.updateOne({ _id: initial.id }, { $set: { activeRunId: run._id, status: 'working' } });
+      await tickAuthoringWorker();
+      return run;
+    };
+    for (const attempt of [1, 2]) {
+      const run = await interrupt();
+      expect((await Run.findById(run._id)).status).toBe('interrupted');
+      const resumed = await Run.findOne({ requestId: `auto-resume-${run._id}-${attempt}` });
+      expect(resumed).toMatchObject({ kind: 'retry' }); expect(resumed.input.resumeRunId).toBe(String(run._id));
+      expect((await Session.findById(initial.id)).status).not.toBe('needs_attention');
+      let view = await settle(f.owner, initial.id);
+      for (let i = 0; i < 100 && view.run.status !== 'succeeded'; i++) view = await settle(f.owner, initial.id);
+      expect(view.run.id).toBe(String(resumed._id)); expect(view.error).toBe('');
+    }
+    // The bound is reached: the third interruption waits for an explicit Resume task.
+    const third = await interrupt();
+    expect(await Run.countDocuments({ requestId: new RegExp(`^auto-resume-${third._id}`) })).toBe(0);
+    const stopped = await Session.findById(initial.id);
+    expect(stopped.status).toBe('needs_attention'); expect(stopped.workflow.automaticRunResumes).toBe(2);
+  });
   test('stops material waiting before generation and repairs an admitted command acknowledgement gap', async () => {
     const f = await fixture();
     await Material.updateOne({ _id: f.material._id }, { $set: { processingStatus: 'pending' } });
@@ -1170,8 +1205,9 @@ test('explores without creating a plan, then builds when the instructor switches
   await authoringCommand(f.owner, explored.id, 'message', { requestId: randomUUID(), revision: explored.revision,
     mode: 'build', text: 'Build one introductory practice question using that approach.' });
   const planned = await settle(f.owner, explored.id);
-  expect(planned.mode).toBe('build'); expect(planned.status).toBe('awaiting_approval');
-  expect(start).toHaveBeenCalledTimes(1); expect(approve).not.toHaveBeenCalled();
+  // Switching to Build activity works through to the activity without a plan stop.
+  expect(planned.mode).toBe('build'); expect(planned.workflow).toMatchObject({ target: 'questions', autoContinue: true });
+  expect(start).toHaveBeenCalledTimes(1); expect(approve).toHaveBeenCalledTimes(1);
 });
 
 test('context-only exploration does not manufacture a build instruction', async () => {
@@ -1228,9 +1264,8 @@ test('a named instructor exclusion cannot carry an earlier selected material int
   const f = await fixture();
   const created = await createAuthoringSession(f.owner, { ...f.body, instructions: 'Create 3 practice questions about evaporation. Exclude QA water.' });
   const result = await settle(f.owner, created.id);
-  expect(result.status).toBe('awaiting_approval'); expect(result.materialIds).toEqual([]);
+  expect(result.error).toBe(''); expect(result.materialIds).toEqual([]);
   expect(start.mock.calls[0][1]).toMatchObject({ materialIds: [], promptBased: true, canonicalObjectives: false });
-  expect(approve).not.toHaveBeenCalled();
 });
 
 test.each([

@@ -482,6 +482,15 @@ describe('CREATE Guide knowledge retrieval', () => {
       && source.section === 'Task steps and teaching requirements' && source.content.includes(content))).toBe(true);
   });
 
+  test.each([
+    ['Can I start another Build activity task while one is still generating? It says Wait for a free Studio generation slot', 'Several Build activity tasks at once', 'continues on its own'],
+    ['Will a Build activity task resume automatically after a server restart interrupted it?', 'Automatic resume after an interruption', 'limited to two per task']
+  ])('retrieves Build activity queueing and automatic resume: %s', async (query, section, content) => {
+    const sources = await helpKnowledgeService.retrieve(query, { route: '/h5p-studio' }, 5);
+    expect(sources.some(source => source.documentId === 'h5p-studio' && source.section === section
+      && source.content.includes(content))).toBe(true);
+  });
+
   test('retrieves the visible Build activity default assumptions', async () => {
     const sources = await helpKnowledgeService.retrieve('Which default audience purpose difficulty did Build activity assume and where can I change them?', { route: '/h5p-studio' }, 5);
     expect(sources.some(source => source.documentId === 'h5p-studio' && source.section === 'Inspect and edit the task teaching brief'

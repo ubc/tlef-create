@@ -35,11 +35,18 @@ import { createAssistantSession, readAssistantSession, approveAssistantPlan, res
 import { proposeAssistantPlan, proposeAssistantObjectives, buildAssistantContext, getAssistantQuestionTypes } from '../studioAssistantPlanning.js';
 import { isMaterialReady } from '../../utils/generationReadiness.js';
 import Quiz from '../../models/Quiz.js';
+import studioJobs from '../studioGenerationJobs.js';
 import { acceptVersion, createVersion, readCourseSnapshot, readNative, cloneDocument } from './artifactVersionService.js';
 import { adoptNativeTemplate } from './nativeTemplateAdoption.js';
 import { digest, stableId, fail, objectId, requestId, validateCommand, validateObjectiveEdits, parseDecision, versionSummary } from './authoringContracts.js';
 
 const LEASE_MS = 90_000;
+// Automatic resumes of an interrupted or transiently failed step in an
+// autonomous Build activity task, before the task asks for an explicit retry.
+const MAX_AUTOMATIC_RESUMES = 2;
+const resumableAssistantFailures = new Set(['STUDIO_ASSISTANT_FAILED', 'H5P_ASSISTANT_INVALID_RESPONSE',
+  'H5P_AI_INTERRUPTED', 'GENERATION_INTERRUPTED', 'ASSISTANT_QUESTION_BATCH_FAILED', 'H5P_ASSISTANT_COUNT_MISMATCH',
+  'H5P_ASSISTANT_TYPE_COUNT_MISMATCH', 'H5P_AI_BUSY', 'H5P_AI_RATE_LIMIT', 'H5P_EDITOR_NOT_READY']);
 const MAX_RUN_MS = 20 * 60_000;
 const terminal = ['succeeded', 'failed', 'interrupted', 'cancelled'];
 const userFor = owner => ({ id: String(owner) });
@@ -363,6 +370,17 @@ async function perform(run, session, guard, checkpoint, signal) {
   const id = String(session._id);
   const patch = async values => { await guard(); return Session.updateOne({ _id: session._id, activeRunId: run._id }, { $set: values }); };
   const message = async (text, clarification = [], suggestedMode) => { await guard(); return say(session, `result-${run._id}`, 'assistant', text, run._id, clarification, suggestedMode); };
+  // One Studio generation runs per instructor at a time. A Build activity task
+  // queues behind another task's generation instead of failing as busy.
+  const slot = { waitForSlot: { assertActive: guard } };
+  const queueForGeneration = async () => {
+    if (!await studioJobs.busy(owner)) return;
+    const waitedFrom = Date.now();
+    await authoringOperation('wait_for_generation', 'Wait for a free Studio generation slot',
+      () => studioJobs.waitForSlot(owner, slot.waitForSlot), () => 'A generation slot is free; continuing this task.');
+    // Time spent queued is not this task's own work: keep it out of MAX_RUN_MS.
+    await Run.updateOne({ _id: run._id, startedAt: { $type: 'date' } }, [{ $set: { startedAt: { $add: ['$startedAt', Date.now() - waitedFrom] } } }]);
+  };
   const current = session.currentVersionId ? await Version.findOne({ _id: session.currentVersionId, owner, sessionId: session._id }) : null;
   if (run.kind === 'save_chapters') {
     if (current && String(current.runId) === String(run._id)) {
@@ -410,6 +428,14 @@ async function perform(run, session, guard, checkpoint, signal) {
       { clarification: !!run.input.clarificationAnswers, autonomous: mode === 'build' && !current });
     // Revisions of an autonomous task stay autonomous unless the instructor asks to hold.
     if (current && mode === 'build' && session.workflow?.autonomous === true && !isInstructorHold(run.input.text)) workflow.autonomous = true;
+    // Automatic-resume bounds belong to one instructor request: a replay of the
+    // same message keeps them, so repeated interruptions cannot reset the bound.
+    // This branch also runs on every later tick of the same message.
+    const freshRequest = !run.explicitTeachingResume && run.checkpoint === 'start';
+    for (const key of ['automaticRunResumes', 'automaticResumes']) {
+      if (freshRequest) delete workflow[key];
+      else if (session.workflow?.[key]) workflow[key] = session.workflow[key];
+    }
     await patch({ teachingRequirements: spec, workflow, autoApprove: workflow.autoContinue });
     Object.assign(session, { teachingRequirements: spec, workflow, autoApprove: workflow.autoContinue });
     if (mode !== session.mode) { await patch({ mode }); session.mode = mode; }
@@ -735,11 +761,12 @@ async function perform(run, session, guard, checkpoint, signal) {
       await checkpoint('dispatch_planning');
       const instructions = await contextualTeachingBrief(session);
       const workflowTarget = session.workflow?.target === 'objectives' ? 'objectives' : 'questions';
+      await queueForGeneration();
       const assistant = await createAssistantSession(user, { requestId: `authoring-${id}-${digest({ courseId: session.courseId, materialIds: session.materialIds, objectiveIds: session.objectiveIds, instructions, workflowTarget }).slice(0, 12)}`, courseId: String(session.courseId),
         ...(session.quizId ? { quizId: String(session.quizId) } : {}), materialIds: session.materialIds.map(String), instructions,
         canonicalObjectives: session.materialIds.length > 0, promptBased: !session.materialIds.length, objectiveIds: (session.objectiveIds || []).map(String) },
         { teachingRequirements: session.teachingRequirements, workflowTarget,
-          continueAfterPlan: workflowTarget === 'questions' && session.workflow?.autoContinue === true });
+          continueAfterPlan: workflowTarget === 'questions' && session.workflow?.autoContinue === true, ...slot });
       await guard();
       await patch({ assistantId: assistant.id, quizId: assistant.quizId, status: 'planning' });
       return false;
@@ -748,7 +775,8 @@ async function perform(run, session, guard, checkpoint, signal) {
     if (assistant.teachingBrief) { await patch({ teachingBrief: assistant.teachingBrief }); session.teachingBrief = assistant.teachingBrief; }
     if (run.kind === 'retry' && ['failed', 'interrupted'].includes(assistant.status) && run.checkpoint === 'start') {
       await checkpoint('dispatch_retry');
-      assistant = await resumeAssistantSession(user, assistant.id, { requestId: `retry-${run._id}`, revision: assistant.revision });
+      await queueForGeneration();
+      assistant = await resumeAssistantSession(user, assistant.id, { requestId: `retry-${run._id}`, revision: assistant.revision }, slot);
     }
     if (assistant.status === 'awaiting_approval') {
       if (run.kind === 'approve' || (session.workflow?.autoContinue === true && session.workflow?.target === 'questions'
@@ -761,7 +789,8 @@ async function perform(run, session, guard, checkpoint, signal) {
         // count mismatch; the instructor can still revise the finished version.
         if (!session.workflow?.autonomous && reconciled.some((row, index) => row.count !== assistant.plan[index].count)) fail('The plan no longer matches your requested question count. Revise and review it before approval.');
         await checkpoint('dispatch_approval');
-        assistant = await approveAssistantPlan(user, assistant.id, { revision: assistant.revision, requestId: `approve-${run._id}` });
+        await queueForGeneration();
+        assistant = await approveAssistantPlan(user, assistant.id, { revision: assistant.revision, requestId: `approve-${run._id}` }, slot);
         await patch({ status: 'generating' });
         return false;
       }
@@ -799,10 +828,28 @@ async function perform(run, session, guard, checkpoint, signal) {
             }
           }
         }
+        await queueForGeneration();
         await authoringOperation('continue_question_generation', continuation.kind === 'restore-material-search'
           ? 'Continue after restoring material search' : 'Repair the remaining checked failures',
-        () => resumeAssistantSession(user, assistant.id, { requestId: `auto-${run._id}-${attempt}`, revision: receipt.revision }));
+        () => resumeAssistantSession(user, assistant.id, { requestId: `auto-${run._id}-${attempt}`, revision: receipt.revision }, slot));
         await patch({ status: 'generating' });
+        return false;
+      }
+      // An autonomous build resumes a planning or generation step that was
+      // interrupted (restart, lost lease) or failed for a transient reason,
+      // instead of stopping for an explicit retry. Bounded per task.
+      const resumes = session.workflow?.automaticResumes || 0;
+      const readyBefore = assistant.generation?.readyCount ?? 0;
+      if (session.workflow?.autonomous && session.mode !== 'explore' && resumes < MAX_AUTOMATIC_RESUMES
+        && (assistant.status === 'interrupted' || resumableAssistantFailures.has(assistant.errorCode))
+        && !(assistant.errorCode === 'ASSISTANT_QUESTION_BATCH_FAILED' && readyBefore > 0 && assistant.generation?.published)) {
+        const workflow = { ...session.workflow, automaticResumes: resumes + 1 };
+        await patch({ workflow, status: assistant.phase === 'planning' ? 'planning' : 'generating', error: '' }); session.workflow = workflow;
+        await checkpoint('dispatch_automatic_resume');
+        await queueForGeneration();
+        await authoringOperation('resume_interrupted_step', assistant.phase === 'planning' ? 'Resume planning' : 'Resume question generation',
+          () => resumeAssistantSession(user, assistant.id, { requestId: `resume-${run._id}-${resumes + 1}`, revision: assistant.revision }, slot),
+          () => 'Resumed the unfinished step automatically.');
         return false;
       }
       // An autonomous build delivers the checked questions it has rather than
@@ -1063,8 +1110,38 @@ async function execute(run) {
     const message = cancelled ? 'Stopped. Your saved versions are preserved.' : nativeDiagnosis || (error.status
       ? error.message : `This step could not finish.${modelReason ? ` ${modelReason}` : ''} Your saved work is preserved. Resume the task to try again; an interrupted model request may have used credits.`);
     const failed = await Run.updateOne(filter, { $set: { status: cancelled ? 'cancelled' : 'failed', error: message, errorCode: error.code || '' } });
-    if (failed.modifiedCount) await Session.updateOne({ _id: run.sessionId, activeRunId: run._id }, { $set: { status: cancelled ? 'cancelled' : 'needs_attention', error: message }, $inc: { revision: 1 } });
+    if (failed.modifiedCount) {
+      const resumed = !cancelled && error?.name !== 'AbortError' && isResumableRunFailure(error)
+        && await resumeAutonomousRun(run._id).catch(() => false);
+      if (!resumed) await Session.updateOne({ _id: run.sessionId, activeRunId: run._id }, { $set: { status: cancelled ? 'cancelled' : 'needs_attention', error: message }, $inc: { revision: 1 } });
+    }
   } finally { clearInterval(heartbeat); activeControllers.delete(String(run._id)); }
+}
+
+// Run failures that an explicit Resume task would fix without any instructor
+// decision: lost leases, restarts, exhausted decision budgets or repairs, and
+// unexpected (non-contract) errors such as a model outage after retries.
+const resumableRunFailures = new Set(['AUTHORING_AGENT_INTERRUPTED', 'AUTHORING_AGENT_BUDGET', 'AUTHORING_RESPONSE',
+  'AUTHORING_AGENT_STATE', 'AUTHORING_FAILED', 'H5P_AI_INTERRUPTED', 'H5P_AI_BUSY', 'H5P_AI_RATE_LIMIT']);
+export const isResumableRunFailure = error => !error?.status || resumableRunFailures.has(error.code);
+
+// An autonomous Build activity task works through to a finished activity, so
+// an interrupted or transiently failed run resumes itself exactly as Resume
+// task would. Bounded per task; afterwards the explicit Resume task remains.
+async function resumeAutonomousRun(runId) {
+  const run = await Run.findById(runId).select('owner sessionId status').lean();
+  if (!run || !['failed', 'interrupted'].includes(run.status)) return false;
+  const session = await Session.findOne({ _id: run.sessionId, owner: run.owner, activeRunId: run._id }).lean();
+  const resumes = session?.workflow?.automaticRunResumes || 0;
+  if (!session || session.mode === 'explore' || session.workflow?.autonomous !== true || resumes >= MAX_AUTOMATIC_RESUMES) return false;
+  const counted = await Session.findOneAndUpdate({ _id: session._id, owner: run.owner, revision: session.revision, activeRunId: run._id },
+    { $set: { 'workflow.automaticRunResumes': resumes + 1 }, $inc: { revision: 1 } }, { new: true });
+  if (!counted) return false;
+  try {
+    await authoringCommand(String(run.owner), String(session._id), 'retry',
+      { requestId: `auto-resume-${run._id}-${resumes + 1}`, revision: counted.revision });
+    return true;
+  } catch { return false; }
 }
 
 export async function tickAuthoringWorker() {
@@ -1091,8 +1168,11 @@ export async function tickAuthoringWorker() {
     for (const run of uncertain) {
       const result = await Run.updateOne({ _id: run._id, status: 'running', leaseUntil: { $lt: new Date() } },
         { $set: { status: 'interrupted', error: 'The model request was interrupted. Review the task and retry explicitly; it may have used credits.' } });
-      if (result.modifiedCount) await Session.updateOne({ _id: run.sessionId, activeRunId: run._id },
-        { $set: { status: 'needs_attention', error: 'The model request was interrupted. No automatic paid retry was made.' }, $inc: { revision: 1 } });
+      // An autonomous task resumes before any needs-attention state is shown.
+      if (result.modifiedCount && !await resumeAutonomousRun(run._id)) {
+        await Session.updateOne({ _id: run.sessionId, activeRunId: run._id },
+          { $set: { status: 'needs_attention', error: 'The model request was interrupted. No automatic paid retry was made.' }, $inc: { revision: 1 } });
+      }
     }
     for (let count = 0; count < 3; count++) {
       if (activeControllers.size >= 3) break;
@@ -1108,7 +1188,9 @@ export async function tickAuthoringWorker() {
       }
       if (Date.now() - +run.startedAt > MAX_RUN_MS && run.checkpoint !== 'start') {
         await Run.updateOne({ _id: run._id, leaseToken: run.leaseToken }, { $set: { status: 'interrupted', error: 'This execution exceeded its time budget. Retry explicitly.' } });
-        await Session.updateOne({ _id: run.sessionId, activeRunId: run._id }, { $set: { status: 'needs_attention', error: 'This execution exceeded its time budget. Your saved work is preserved.' } });
+        if (!await resumeAutonomousRun(run._id)) {
+          await Session.updateOne({ _id: run.sessionId, activeRunId: run._id }, { $set: { status: 'needs_attention', error: 'This execution exceeded its time budget. Your saved work is preserved.' }, $inc: { revision: 1 } });
+        }
         continue;
       }
       void execute(run).catch(() => { /* Durable lease expiry handles a database outage. */ });

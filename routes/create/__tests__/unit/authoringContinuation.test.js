@@ -69,3 +69,15 @@ describe('instructor authorization for bounded continuation', () => {
     expect(authoringWorkflowForRequest(null, 'Create an H5P Chart after I approve its plan.', 'request-3').activityAuthorization).toBeUndefined();
   });
 });
+
+describe('Build activity autonomy', () => {
+  test.each(['Make a 5 question quiz on photosynthesis for first-year biology', 'Quiz my students on SQL joins',
+    '帮我生成一个关于二次方程的练习', 'Create flashcards for key cell organelles'])('a direct Build activity request works autonomously: %s', text => {
+    expect(authoringWorkflowForRequest(null, text, 'request-1', { autonomous: true }))
+      .toMatchObject({ target: 'questions', autoContinue: true, autonomous: true });
+  });
+  test.each(['Create 5 practice questions. Let me review the plan first.', 'Generate learning objectives for introductory motion.'])
+    ('an explicit hold or objectives-only request is never autonomous: %s', text => {
+      expect(authoringWorkflowForRequest(null, text, 'request-1', { autonomous: true }).autonomous).toBeUndefined();
+    });
+});

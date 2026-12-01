@@ -327,8 +327,22 @@ export async function proposeAssistantPlan(options) {
   }
   let previousPlan;
   let countCorrection;
+  let unsupportedCorrection;
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const plan = await proposeAssistantPlanOnce({ ...options, ...(previousPlan ? { currentPlan: previousPlan, countCorrection } : {}) });
+    let plan;
+    try {
+      plan = await proposeAssistantPlanOnce({ ...options, ...(previousPlan ? { currentPlan: previousPlan, countCorrection } : {}),
+        ...(unsupportedCorrection ? { unsupportedCorrection } : {}) });
+    } catch (error) {
+      // Models sometimes flag a capability as missing although the allowed
+      // types were supplied. Ask once to re-check against the actual list; a
+      // genuinely unsupported request is flagged again and still stops.
+      if (error.code !== 'H5P_ASSISTANT_UNSUPPORTED_REQUEST' || unsupportedCorrection || previousPlan) throw error;
+      unsupportedCorrection = error.unsupportedRequirements || [];
+      options.signal?.throwIfAborted();
+      attempt--;
+      continue;
+    }
     const actualCount = plan.reduce((sum, row) => sum + row.count, 0);
     const actualTypes = new Set(plan.map(row => row.questionType)).size;
     const totalWrong = targetQuestionCount != null && actualCount !== targetQuestionCount;
@@ -349,7 +363,7 @@ export async function proposeAssistantPlan(options) {
   }
 }
 
-async function proposeAssistantPlanOnce({ instructions, objectives, context, userId, catalog = getStudioCatalog(), signal, currentPlan, revisionRequest, sources, teachingBrief, onTeachingBrief, targetQuestionCount, targetQuestionTypeCount, targetFormat = 'column', countCorrection }) {
+async function proposeAssistantPlanOnce({ instructions, objectives, context, userId, catalog = getStudioCatalog(), signal, currentPlan, revisionRequest, sources, teachingBrief, onTeachingBrief, targetQuestionCount, targetQuestionTypeCount, targetFormat = 'column', countCorrection, unsupportedCorrection }) {
   const teacherInstructions = requestInputs(instructions, context, userId, signal);
   const normalizedObjectives = normalizeObjectives(objectives);
   const contextSources = (() => { try { return JSON.parse(context).sources || []; } catch { return []; } })();
@@ -382,7 +396,8 @@ async function proposeAssistantPlanOnce({ instructions, objectives, context, use
     'Recommend an editable activity plan for an existing CREATE learning object, using its saved learning objectives. A validated saved plan is required before generation; the instructor can request review first.', DATA_RULES,
     'Use only the supplied canonical questionType values. Return 1–8 rows with at most 20 questions in total. count means Question records generated in the original workflow, not separate H5P packages or repetitions inside one question. Each row links exactly one existing objective ID. Preserve requested counts, interactions, topics and exclusions. Include the complete specific teaching directions in each row instructions, so a later per-question generator can follow them. Do not merely say “see original prompt”.',
     ...(targetQuestionCount != null ? [`CONFIRMED INSTRUCTOR QUESTION COUNT: exactly ${targetQuestionCount}. The sum of every row.count MUST equal ${targetQuestionCount}, and each row's questionTasks.length MUST equal its count. A smaller recommendation cannot override this confirmed requirement.`] : []),
-    `ACTIVITY LAYOUT: ${targetFormat}. Choose only the types in this layout's allowed list. Follow the requested language in learner-facing instructions, questions, answers and feedback.`,
+    `ACTIVITY LAYOUT: ${targetFormat}. ALLOWED QUESTION TYPES below is the complete list for this layout, already filtered; choose questionType values only from it. A missing or partial list is never a reason to flag unsupported functionality. Follow the requested language in learner-facing instructions, questions, answers and feedback.`,
+    ...(unsupportedCorrection ? [`PROGRAMMATIC CAPABILITY CHECK: your previous answer flagged ${JSON.stringify(unsupportedCorrection.slice(0, 8))}. Re-check each against ALLOWED QUESTION TYPES and the limits stated here. Flag only a requirement that truly cannot be delivered; otherwise return a complete plan with unsupportedRequirements: [].`] : []),
     ...(targetQuestionTypeCount != null ? [`CONFIRMED DISTINCT QUESTION TYPES: Use exactly ${targetQuestionTypeCount} unique questionType values across the plan, each used at least once. Match types to the approved objectives and evidence. This is distinct from the total number of questions.`] : []),
     ...(countCorrection ? [`PROGRAMMATIC PLAN VALIDATION: ${countCorrection}`] : []),
     'Put the number of questions only in count. Write row instructions as common constraints for ONE question, because each item is generated and reviewed independently. A row may group the same objective and question type with different questionTasks; use separate rows when the objective, type or common constraints differ. Never ask an individual generator to create the whole batch.',
@@ -404,7 +419,8 @@ async function proposeAssistantPlanOnce({ instructions, objectives, context, use
     fail('The assistant returned an invalid capability assessment. Try planning again.', 'H5P_ASSISTANT_INVALID_RESPONSE', 502);
   }
   if (response.unsupportedRequirements.length) {
-    fail(`The requested experience needs unsupported functionality: ${response.unsupportedRequirements.slice(0, 8).join(' ')}`, 'H5P_ASSISTANT_UNSUPPORTED_REQUEST', 422);
+    try { fail(`The requested experience needs unsupported functionality: ${response.unsupportedRequirements.slice(0, 8).join(' ')}`, 'H5P_ASSISTANT_UNSUPPORTED_REQUEST', 422); }
+    catch (error) { error.unsupportedRequirements = response.unsupportedRequirements.slice(0, 8).map(issue => issue.slice(0, 300)); throw error; }
   }
   try {
     if (!Array.isArray(response.plan)) fail('Missing activity plan.');

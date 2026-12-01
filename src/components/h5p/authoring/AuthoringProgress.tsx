@@ -5,7 +5,7 @@ import type { AuthoringOperation, AuthoringSession, AuthoringTokenUsage } from '
 const stepLabels: Record<string, string> = {
   start: 'Task queued', dispatch_planning: 'Read sources and propose a teaching plan',
   clarify_requirements: 'Clarify teaching requirements', dispatch_approval: 'Generate approved questions',
-  dispatch_retry: 'Resume unfinished work', model_call: 'Process your request', decision_saved: 'Choose the next action',
+  dispatch_retry: 'Resume unfinished work', dispatch_automatic_resume: 'Resume interrupted work automatically', model_call: 'Process your request', decision_saved: 'Choose the next action',
   output_saved: 'Prepare a revision', restoring: 'Restore a version', committing: 'Save the accepted version'
 };
 const tools: Record<string, string> = { prepare_prompt: 'Prepare teaching brief', retrieve_evidence: 'Retrieve source evidence',

@@ -344,7 +344,21 @@ describe('separate, bounded model stages', () => {
   test('surfaces native capability limits without silently substituting the requested activity', async () => {
     completion.mockResolvedValue({ content: JSON.stringify(planResponse({ plan: [], unsupportedRequirements: ['A single Word export cannot include MCQ answers from other activities.'] })) });
     await expect(proposeAssistantPlan({ ...request, objectives, catalog })).rejects.toMatchObject({ code: 'H5P_ASSISTANT_UNSUPPORTED_REQUEST', status: 422 });
-    expect(completion).toHaveBeenCalledTimes(1);
+    // One programmatic re-check against the supplied list; a genuine limit is flagged again and stops.
+    expect(completion).toHaveBeenCalledTimes(2);
+    const recheck = completion.mock.calls[1][0];
+    expect(JSON.stringify(recheck)).toContain('PROGRAMMATIC CAPABILITY CHECK');
+    expect(JSON.stringify(recheck)).toContain('A single Word export cannot include MCQ answers');
+  });
+
+  test('recovers when the planner wrongly reports the allowed type list as missing', async () => {
+    completion
+      .mockResolvedValueOnce({ content: JSON.stringify(planResponse({ plan: [], unsupportedRequirements: ['The interactive-book layout allowed question-type list is missing.'] })) })
+      .mockResolvedValueOnce({ content: JSON.stringify(planResponse()) });
+    const plan = await proposeAssistantPlan({ ...request, objectives, catalog });
+    expect(plan).toHaveLength(1);
+    expect(completion).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(completion.mock.calls[0][0])).toContain('is the complete list for this layout');
   });
 
   test.each([

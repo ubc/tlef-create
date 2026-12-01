@@ -23,7 +23,7 @@ import { isMaterialReady } from '../utils/generationReadiness.js';
 import { getH5PTypeAdapter } from '../config/h5pTypeAdapterRegistry.js';
 import { buildH5PSourceFingerprint, saveNativeH5PDocumentAndRecord } from './h5pEditorService.js';
 import { buildNativeH5PDocument } from './h5pExportService.js';
-import { getEditor, getSystemUser, toLumiUser, finalizeContentOwnership } from './lumiService.js';
+import { getEditor, initializeLumi, getSystemUser, toLumiUser, finalizeContentOwnership } from './lumiService.js';
 import { buildAssistantContext, proposeAssistantObjectives, proposeAssistantPlan,
   validateAssistantApproval, validateAssistantObjectives, fingerprintAssistantMaterials } from './studioAssistantPlanning.js';
 import { buildMaterialTeachingBrief, normalizePlanningSources, teachingObjectiveInstruction } from './studioTeachingBrief.js';
@@ -265,6 +265,9 @@ async function planSession(session, assertActive) {
 async function saveFinalContent(session, user, document, quiz, assertActive) {
   const existing = await H5PContent.findOne({ owner: session.owner, assistantSessionId: session._id });
   if (existing) return existing;
+  // Right after a server start the shared H5P runtime may still be booting;
+  // wait for that same initialization instead of failing checked questions.
+  if (!getEditor()) await initializeLumi().catch(() => null);
   const editor = getEditor();
   if (!editor) fail('The H5P editor is still starting. Retry to prepare the saved questions for Studio.', 503, 'H5P_EDITOR_NOT_READY');
   await H5PContent.init(); await assertActive();
@@ -318,14 +321,43 @@ async function generateSession(session, user, assertActive) {
   }] }, event('completed', 'The course questions and Studio draft are ready. Open the official editor to continue editing.'));
 }
 
-async function launch(session, user, phase, requestId) {
+// A background caller passes waitForSlot ({ assertActive }) to queue behind
+// the owner's other running Studio generation instead of failing as busy.
+const MAX_SLOT_RACES = 5;
+async function launch(session, user, phase, requestId, { waitForSlot } = {}) {
   if (!requestIdValid(requestId)) fail('A valid request ID is required.', 400, 'VALIDATION_ERROR');
   const runId = assistantRunId(session._id, phase, requestId);
-  const claimed = await Session.findOneAndUpdate({ _id: session._id, owner: session.owner, revision: session.revision,
-    status: session.status, currentJobId: session.currentJobId || { $exists: false } }, {
-    $set: { status: phase, phase, currentJobId: runId, error: '', errorCode: '' }, $inc: { revision: 1, attempt: 1 }
-  }, { new: true });
-  if (!claimed) fail('This task changed in another tab. Reload the saved task before continuing.');
+  for (let race = 0; ; race++) {
+    if (waitForSlot) await studioJobs.waitForSlot(String(session.owner), waitForSlot);
+    const claimed = await Session.findOneAndUpdate({ _id: session._id, owner: session.owner, revision: session.revision,
+      status: session.status, currentJobId: session.currentJobId || { $exists: false } }, {
+      $set: { status: phase, phase, currentJobId: runId, error: '', errorCode: '' }, $inc: { revision: 1, attempt: 1 }
+    }, { new: true });
+    if (!claimed) fail('This task changed in another tab. Reload the saved task before continuing.');
+    try {
+      await startJob(claimed, user, phase, runId);
+      break;
+    } catch (error) {
+      if (!['H5P_AI_BUSY', 'H5P_AI_RATE_LIMIT'].includes(error.code)) throw error;
+      if (!waitForSlot || race >= MAX_SLOT_RACES) {
+        await Session.updateOne({ _id: claimed._id, currentJobId: runId, status: phase }, { $set: { status: 'failed', ...safeError(error) } });
+        throw error;
+      }
+      // Another generation won the slot between the wait and the claim. Undo
+      // only this claim so the next attempt starts from the same saved state.
+      const restored = await Session.findOneAndUpdate({ _id: claimed._id, owner: claimed.owner, currentJobId: runId, status: phase }, {
+        $set: { status: session.status, phase: session.phase, error: session.error || '', errorCode: session.errorCode || '',
+          ...(session.currentJobId ? { currentJobId: session.currentJobId } : {}) },
+        ...(session.currentJobId ? {} : { $unset: { currentJobId: '' } }), $inc: { attempt: -1 }
+      }, { new: true });
+      if (!restored) throw error;
+      session = restored;
+    }
+  }
+  return readAssistantSession(String(session.owner), String(session._id));
+}
+
+async function startJob(claimed, user, phase, runId) {
   try {
     await studioJobs.start(String(claimed.owner), runId, async checkJob => {
       const active = async () => {
@@ -345,10 +377,12 @@ async function launch(session, user, phase, requestId) {
       }
     });
   } catch (error) {
-    await Session.updateOne({ _id: claimed._id, currentJobId: runId, status: phase }, { $set: { status: 'failed', ...safeError(error) } });
+    // A lost slot or rate-window race is left to launch, which restores the previous state.
+    if (!['H5P_AI_BUSY', 'H5P_AI_RATE_LIMIT'].includes(error.code)) {
+      await Session.updateOne({ _id: claimed._id, currentJobId: runId, status: phase }, { $set: { status: 'failed', ...safeError(error) } });
+    }
     throw error;
   }
-  return readAssistantSession(String(session.owner), String(session._id));
 }
 
 export async function readAssistantSession(owner, id) {
@@ -418,6 +452,8 @@ export async function createAssistantSession(user, body, internal = {}) {
   }
   const draft = { owner, courseId: body.courseId, materialIds: body.materialIds };
   await ownedMaterials(draft);
+  // Queue before the planning record exists, so it never sits unclaimed.
+  if (internal.waitForSlot) await studioJobs.waitForSlot(owner, internal.waitForSlot);
   const existingQuiz = body.quizId ? await loadQuiz(body.quizId, owner) : null;
   if (body.quizId && (!existingQuiz || String(existingQuiz.folder) !== body.courseId)) fail('Learning object not found in this course.', 404, 'NOT_FOUND');
   if (existingQuiz) assertCompatibleQuiz(existingQuiz, targetFormat);
@@ -438,7 +474,7 @@ export async function createAssistantSession(user, body, internal = {}) {
     return readAssistantSession(owner, String(duplicate._id));
   }
   await ensureQuiz(session);
-  return launch(session, user, 'planning', body.requestId);
+  return launch(session, user, 'planning', body.requestId, { waitForSlot: internal.waitForSlot });
 }
 
 export async function updateAssistantPlan(user, id, body, internal = {}) {
@@ -534,7 +570,7 @@ export async function updateAssistantObjectives(user, id, body) {
   }
 }
 
-export async function approveAssistantPlan(user, id, body) {
+export async function approveAssistantPlan(user, id, body, { waitForSlot } = {}) {
   let session = await ownedSession(String(user.id), id);
   if (!requestIdValid(body.requestId)) fail('A valid request ID is required.', 400, 'VALIDATION_ERROR');
   if (matchesAssistantRun(session, 'generating', body.requestId)) return readAssistantSession(String(user.id), id);
@@ -560,10 +596,10 @@ export async function approveAssistantPlan(user, id, body) {
     if (quizFingerprint(current) !== session.quizFingerprint) sourceChanged();
     await mutation.writeQuiz({ $set: { 'progress.planApproved': true, ...(current.questions.length ? {} : { status: 'plan-approved' }) } });
   });
-  return launch(session, user, 'generating', body.requestId);
+  return launch(session, user, 'generating', body.requestId, { waitForSlot });
 }
 
-export async function resumeAssistantSession(user, id, body) {
+export async function resumeAssistantSession(user, id, body, { waitForSlot } = {}) {
   let session = await ownedSession(String(user.id), id);
   if (!requestIdValid(body.requestId)) fail('A valid request ID is required.', 400, 'VALIDATION_ERROR');
   if (matchesAssistantRun(session, session.phase, body.requestId)) return readAssistantSession(String(user.id), id);
@@ -589,7 +625,7 @@ export async function resumeAssistantSession(user, id, body) {
       session = saved;
     }
   }
-  return launch(session, user, session.phase, body.requestId);
+  return launch(session, user, session.phase, body.requestId, { waitForSlot });
 }
 
 export async function assistantPreviewDocument(owner, id) {

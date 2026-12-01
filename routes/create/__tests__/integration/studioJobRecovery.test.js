@@ -53,6 +53,34 @@ describe('persistent Studio receipts with real isolated Mongo indexes', () => {
     await b.start(user, id, work);
     expect(calls).toBe(1);
   });
+  test('a background caller queues behind the running job instead of failing as busy', async () => {
+    const service = createStudioJobService(Model);
+    const user = owner();
+    let release;
+    const hold = new Promise(resolve => { release = resolve; });
+    await service.start(user, crypto.randomUUID(), async () => { await hold; return 'first'; });
+    expect(await service.busy(user)).toBe(true);
+    await expect(service.waitForSlot(user, { timeoutMs: 40, intervalMs: 10 })).rejects.toMatchObject({ code: 'H5P_AI_BUSY' });
+    let checks = 0;
+    const waiting = service.waitForSlot(user, { intervalMs: 10, assertActive: async () => { checks++; } });
+    await new Promise(resolve => setTimeout(resolve, 40));
+    release();
+    await waiting;
+    expect(checks).toBeGreaterThan(0);
+    expect(await service.busy(user)).toBe(false);
+    await expect(service.start(user, crypto.randomUUID(), async () => 'second')).resolves.toBeTruthy();
+  });
+  test('a background caller also waits for the per-owner rate window', async () => {
+    let clock = new Date();
+    const service = createStudioJobService(Model, () => clock);
+    const user = owner();
+    await Model.insertMany(Array.from({ length: 10 }, () => ({ owner: user, requestId: crypto.randomUUID(), status: 'succeeded',
+      expiresAt: new Date(+clock + 86_400_000) })));
+    expect(await service.busy(user)).toBe(true);
+    await expect(service.start(user, crypto.randomUUID(), async () => 'x')).rejects.toMatchObject({ code: 'H5P_AI_RATE_LIMIT' });
+    clock = new Date(+clock + 601_000);
+    await expect(service.waitForSlot(user, { intervalMs: 5 })).resolves.toBeUndefined();
+  });
   test('expired server lease becomes interrupted and fences late persistence', async () => {
     let clock = new Date();
     const service = createStudioJobService(Model, () => clock);

@@ -41,7 +41,10 @@ export function isInstructorHold(input) {
 
 function autonomousWorkflow(workflow, input, requestId, { followUp = false } = {}) {
   const text = String(input || '');
-  if (workflow.autoContinue === true || workflow.target === 'objectives') return workflow;
+  if (workflow.target === 'objectives') return workflow;
+  // A request that already authorizes questions ("make a 5 question quiz") is
+  // still a Build activity request: it works through autonomously too.
+  if (workflow.autoContinue === true) return { ...workflow, autonomous: true };
   if (questionDeferral.test(text) || planFirst.test(text) || requestedAuthoringMode(text) === 'explore') return workflow;
   if (workflow.held === true) return workflow;
   // Objectives or a brainstorm without any assessed output is not a request
