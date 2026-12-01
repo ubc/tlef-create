@@ -18,6 +18,7 @@ import {
 import { CSS } from '@dnd-kit/utilities';
 import { X, Plus, GripVertical, ChevronDown, ChevronUp, Trash2 } from 'lucide-react';
 import { ExtendedQuestion } from './reviewTypes';
+import type { Quiz } from '../../services/api';
 import { getQuestionLearningObjectiveId } from '../../utils/questionLearningObjective';
 import { LearningObjectiveData } from '../generation/generationTypes';
 import { getUnsupportedQuestionTypesForTarget, isQuestionTypeAllowedForTarget } from '../../constants/questionTypeCapabilities';
@@ -93,27 +94,28 @@ export interface Chapter {
   randomizeQuestions: boolean;
 }
 
+type ChapterQuestion = Pick<ExtendedQuestion, '_id' | 'questionText' | 'learningObjective'> & { type: string };
+type ChapterObjective = Pick<LearningObjectiveData, '_id' | 'text' | 'order'> & { generationMetadata?: { title?: string } };
+type ChapterDefinition = NonNullable<Quiz['chapters']>[number];
+
 interface ChapterEditorPanelProps {
   quizId: string;
-  questions: ExtendedQuestion[];
-  learningObjectives: LearningObjectiveData[];
-  initialChapters: Array<{
-    _id?: string;
-    title: string;
-    questionIds: string[];
-    containerType: 'column' | 'question-set';
-    passPercentage: number;
-    disableBackwardsNavigation: boolean;
-    randomizeQuestions: boolean;
-  }>;
+  questions: ChapterQuestion[];
+  learningObjectives: ChapterObjective[];
+  initialChapters: ChapterDefinition[];
   onClose: () => void;
-  onSaved: (chapters: Chapter[]) => void;
+  onSaved?: (chapters: Chapter[]) => void;
+  saveChapters?: (chapters: ChapterDefinition[]) => Promise<void>;
+  savingChapters?: boolean;
+  chapterSaveError?: string;
   showNotification: (type: string, title: string, message: string) => void;
 }
 
 // ── Sortable question row ─────────────────────────────────────────────────────
 
-function SortableQuestionRow({ id, question }: { id: string; question: ExtendedQuestion | undefined }) {
+function SortableQuestionRow({ id, question, destinations, onMove }: {
+  id: string; question: ChapterQuestion | undefined; destinations: Chapter[]; onMove: (id: string, chapterId: string) => void;
+}) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id });
   const style = { transform: CSS.Transform.toString(transform), transition, opacity: isDragging ? 0.4 : 1 };
 
@@ -128,6 +130,11 @@ function SortableQuestionRow({ id, question }: { id: string; question: ExtendedQ
       <span className="chapter-question-type">
         {question ? (QUESTION_TYPE_LABELS[question.type] || question.type) : ''}
       </span>
+      {destinations.length > 0 && <select className="chapter-move-select" value="" aria-label={`Move ${question?.questionText || 'question'} to chapter`}
+        onChange={event => onMove(id, event.target.value)}>
+        <option value="" disabled>Move to chapter</option>
+        {destinations.map(chapter => <option key={chapter.id} value={chapter.id}>{chapter.title || 'Untitled chapter'}</option>)}
+      </select>}
     </div>
   );
 }
@@ -137,12 +144,16 @@ function SortableQuestionRow({ id, question }: { id: string; question: ExtendedQ
 function ChapterCard({
   chapter,
   questions,
+  otherChapters,
+  onMove,
   onUpdate,
   onDelete,
   onDragEnd,
 }: {
   chapter: Chapter;
-  questions: ExtendedQuestion[];
+  questions: ChapterQuestion[];
+  otherChapters: Chapter[];
+  onMove: (id: string, chapterId: string) => void;
   onUpdate: (updated: Chapter) => void;
   onDelete: () => void;
   onDragEnd: (event: DragEndEvent, chapterId: string) => void;
@@ -155,7 +166,7 @@ function ChapterCard({
 
   const chapterQuestions = chapter.questionIds
     .map(id => questions.find(q => q._id === id))
-    .filter(Boolean) as ExtendedQuestion[];
+    .filter((question): question is ChapterQuestion => Boolean(question));
   const questionSetUnsupported = getUnsupportedQuestionTypesForTarget(chapterQuestions.map(question => question.type), 'question-set');
 
   return (
@@ -226,10 +237,11 @@ function ChapterCard({
           <SortableContext items={chapter.questionIds} strategy={verticalListSortingStrategy}>
             <div className="chapter-questions-list">
               {chapterQuestions.length === 0 ? (
-                <div className="chapter-empty">No questions — drag from Unassigned</div>
+                <div className="chapter-empty">No questions in this chapter</div>
               ) : (
                 chapterQuestions.map(q => (
-                  <SortableQuestionRow key={q._id} id={q._id} question={q} />
+                  <SortableQuestionRow key={q._id} id={q._id} question={q} onMove={onMove}
+                    destinations={otherChapters.filter(destination => isQuestionTypeAllowedForTarget(q.type, destination.containerType))} />
                 ))
               )}
             </div>
@@ -253,6 +265,9 @@ export default function ChapterEditorPanel({
   initialChapters,
   onClose,
   onSaved,
+  saveChapters,
+  savingChapters = false,
+  chapterSaveError,
   showNotification,
 }: ChapterEditorPanelProps) {
   const embeddableQuestions = questions.filter(q => !STANDALONE_TYPES.has(q.type));
@@ -274,6 +289,7 @@ export default function ChapterEditorPanel({
 
   const [chapters, setChapters] = useState<Chapter[]>(initChapters);
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
 
   // Questions not assigned to any chapter
   const assignedIds = new Set(chapters.flatMap(ch => ch.questionIds));
@@ -313,18 +329,22 @@ export default function ChapterEditorPanel({
     });
     const newChapters: Chapter[] = [];
     let i = 0;
-    loMap.forEach((ids, loId) => {
-      const lo = learningObjectives.find(l => l._id === loId);
+    const objectiveOrder = [...learningObjectives].sort((left, right) => left.order - right.order);
+    const orderedIds = new Set([...objectiveOrder.map(lo => lo._id), ...loMap.keys()]);
+    for (const loId of orderedIds) {
+      const ids = loMap.get(loId);
+      if (!ids?.length) continue;
+      const lo = objectiveOrder.find(objective => objective._id === loId);
       newChapters.push({
         id: `ch-lo-${i++}`,
-        title: lo?.text?.slice(0, 60) || `Learning Objective ${i}`,
+        title: (lo?.generationMetadata?.title || lo?.text)?.slice(0, 100) || `Learning Objective ${i}`,
         questionIds: ids,
         containerType: 'column',
         passPercentage: 50,
         disableBackwardsNavigation: false,
         randomizeQuestions: false,
       });
-    });
+    }
     if (noLO.length > 0) {
       newChapters.push({
         id: `ch-lo-${i}`,
@@ -353,26 +373,22 @@ export default function ChapterEditorPanel({
     }));
   };
 
-  // ── Add unassigned question to a chapter ──────────────────────────────────
+  // ── Assign or move a question to a chapter ─────────────────────────────────
 
   const addToChapter = (qId: string, chapterId: string) => {
     const chapter = chapters.find(item => item.id === chapterId);
     const question = questions.find(item => item._id === qId);
-    if (chapter && question && !isQuestionTypeAllowedForTarget(question.type, chapter.containerType)) {
+    if (!chapter || !question) return;
+    if (!isQuestionTypeAllowedForTarget(question.type, chapter.containerType)) {
       showNotification('error', 'Unsupported Question Type', `${QUESTION_TYPE_LABELS[question.type] || question.type} needs a Column chapter. Change the chapter format before adding it.`);
       return;
     }
     setChapters(prev => prev.map(ch => {
-      if (ch.id !== chapterId) return ch;
+      if (ch.id !== chapterId) return ch.questionIds.includes(qId)
+        ? { ...ch, questionIds: ch.questionIds.filter(id => id !== qId) }
+        : ch;
       if (ch.questionIds.includes(qId)) return ch;
       return { ...ch, questionIds: [...ch.questionIds, qId] };
-    }));
-  };
-
-  const removeFromChapter = (qId: string, chapterId: string) => {
-    setChapters(prev => prev.map(ch => {
-      if (ch.id !== chapterId) return ch;
-      return { ...ch, questionIds: ch.questionIds.filter(id => id !== qId) };
     }));
   };
 
@@ -393,6 +409,7 @@ export default function ChapterEditorPanel({
   // ── Save ───────────────────────────────────────────────────────────────────
 
   const handleSave = async () => {
+    setSaveError('');
     const unsupported = chapters.flatMap(chapter => getUnsupportedQuestionTypesForTarget(chapter.questionIds
       .map(id => questions.find(question => question._id === id)?.type).filter(Boolean) as string[], chapter.containerType));
     if (unsupported.length) {
@@ -418,33 +435,30 @@ export default function ChapterEditorPanel({
 
     setSaving(true);
     try {
-      const { quizApi } = await import('../../services/api');
-      await quizApi.updateQuiz(quizId, {
-        chapters: finalChapters.map(ch => ({
-          title: ch.title,
-          questionIds: ch.questionIds,
-          containerType: ch.containerType,
-          passPercentage: ch.passPercentage,
-          disableBackwardsNavigation: ch.disableBackwardsNavigation,
-          randomizeQuestions: ch.randomizeQuestions,
-        }))
-      });
-      onSaved(finalChapters);
+      if (saveChapters) finalChapters = finalChapters.filter(chapter => chapter.questionIds.length);
+      const chapterDefinitions = finalChapters.map(({ id: _id, ...chapter }) => chapter);
+      if (saveChapters) await saveChapters(chapterDefinitions);
+      else {
+        const { quizApi } = await import('../../services/api');
+        await quizApi.updateQuiz(quizId, { chapters: chapterDefinitions });
+      }
+      onSaved?.(finalChapters);
     } catch (err) {
-      showNotification('error', 'Save Failed', 'Could not save chapter structure');
+      if (saveChapters) setSaveError(err instanceof Error ? err.message : 'Could not save chapter structure.');
+      else showNotification('error', 'Save Failed', 'Could not save chapter structure');
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <div className="chapter-editor-overlay" onClick={onClose}>
-      <div className="chapter-editor-panel" onClick={e => e.stopPropagation()}>
+    <div className="chapter-editor-overlay" onClick={() => { if (!saving && !savingChapters) onClose(); }}>
+      <div className="chapter-editor-panel" role="dialog" aria-modal="true" aria-labelledby="chapter-editor-title" onClick={e => e.stopPropagation()}>
 
         {/* Header */}
         <div className="chapter-editor-header">
-          <h3>Edit Chapters</h3>
-          <button className="btn btn-ghost" onClick={onClose}><X size={18} /></button>
+          <h3 id="chapter-editor-title">Edit Chapters</h3>
+          <button className="btn btn-ghost" onClick={onClose} aria-label="Close chapter editor" disabled={saving || savingChapters}><X size={18} /></button>
         </div>
 
         {/* Auto-sort buttons */}
@@ -468,6 +482,8 @@ export default function ChapterEditorPanel({
               key={ch.id}
               chapter={ch}
               questions={questions}
+              otherChapters={chapters.filter(chapter => chapter.id !== ch.id)}
+              onMove={addToChapter}
               onUpdate={updated => setChapters(prev => prev.map(c => c.id === updated.id ? updated : c))}
               onDelete={() => setChapters(prev => prev.filter(c => c.id !== ch.id))}
               onDragEnd={handleIntraChapterDrag}
@@ -503,10 +519,11 @@ export default function ChapterEditorPanel({
         )}
 
         {/* Footer */}
+        {(saveError || chapterSaveError) && <p className="chapter-save-error" role="alert">{saveError || chapterSaveError}</p>}
         <div className="chapter-editor-footer">
-          <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
-          <button className="btn btn-primary" onClick={handleSave} disabled={saving}>
-            {saving ? 'Saving...' : 'Save Chapters'}
+          <button className="btn btn-ghost" onClick={onClose} disabled={saving || savingChapters}>Cancel</button>
+          <button className="btn btn-primary" onClick={handleSave} disabled={saving || savingChapters}>
+            {saving || savingChapters ? 'Saving...' : 'Save Chapters'}
           </button>
         </div>
       </div>

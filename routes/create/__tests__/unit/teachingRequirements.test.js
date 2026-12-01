@@ -1,6 +1,15 @@
 import { expect, test } from '@jest/globals';
 import { readRequestedCount, updateTeachingRequirements, reconcileQuestionCount } from '../../services/authoring/teachingRequirements.js';
 
+test('keeps the H5P layout and diversity request separate from the total number of questions', () => {
+  const request = '用英文生成一个quiz h5p种类你自己选 我想要 playbook 然后有 5种h5p 问题';
+  const spec = updateTeachingRequirements(null, request, 'playbook-request');
+  expect(spec.fields).toMatchObject({ container: { value: 'interactive-book' }, questionTypeCount: { value: 5 } });
+  expect(spec.fields.questionCount).toBeUndefined();
+  const revised = updateTeachingRequirements(spec, 'Use Question Set with 6 questions and 4 distinct question types.', 'layout-revision');
+  expect(revised.fields).toMatchObject({ container: { value: 'question-set' }, questionTypeCount: { value: 4 }, questionCount: { value: 6 } });
+});
+
 test('schema placeholders never become confirmed teaching requirements', () => {
   const input = 'Generate questions based on this.';
   expect(updateTeachingRequirements(null, input, 'placeholder-request', {

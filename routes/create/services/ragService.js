@@ -80,6 +80,18 @@ function convertEmbeddingsToArrays(embeddings) {
   return embeddings.map(convertEmbeddingToArray);
 }
 
+// Keep the toolkit's default window and overlap without splitting surrogate pairs.
+export function chunkEmbeddingText(text) {
+  const characters = Array.from(text);
+  const chunks = [];
+  for (let start = 0; start < characters.length; start += 250) {
+    const end = Math.min(start + 300, characters.length);
+    chunks.push(characters.slice(start, end).join(''));
+    if (end === characters.length) break;
+  }
+  return chunks;
+}
+
 /**
  * Wrapper for RAGModule that fixes vector format issues
  * Intercepts embedding operations and converts Float32Array to plain arrays
@@ -252,6 +264,7 @@ export class QuizRAGService {
       // Create RAG module instance using static create method
       const originalRagModule = await RAGModule.create({
         provider: 'qdrant',
+        chunkingConfig: chunkEmbeddingText,
         qdrantConfig: {
           ...qdrantConfig,
           vectorSize: this.embeddingConfig.dimensions,

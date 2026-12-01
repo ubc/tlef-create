@@ -1,4 +1,5 @@
 import { COLLAGE_TYPE } from './collageActivityContracts.js';
+import { resolveInteractiveBookChapters } from './interactiveBookChapters.js';
 import { IMAGE_SLIDER_TYPE } from './imageSliderActivityContracts.js';
 import { convertCollageToH5P } from './h5pTypeAdapters/collageAdapter.js';
 import { convertImageSliderToH5P } from './h5pTypeAdapters/imageSliderAdapter.js';
@@ -398,13 +399,7 @@ export async function buildNativeH5PDocument(quiz, options = {}) {
         console.warn(`[IB export] ${standaloneInIB.length} standalone question(s) cannot be embedded in Interactive Book and will be skipped.`);
       }
 
-      // Use saved chapter structure, or auto-generate one chapter with all embeddable questions
-      let chapters = quiz.chapters && quiz.chapters.length > 0 ? quiz.chapters : [];
-      if (chapters.length === 0) {
-        const allEmbeddable = quiz.questions.filter(q => !INTERACTIVE_BOOK_UNSUPPORTED_TYPES.has(q.type));
-        chapters = [{ title: 'Chapter 1', questionIds: allEmbeddable.map(q => q._id), containerType: 'column', passPercentage: 50 }];
-      }
-
+      const chapters = resolveInteractiveBookChapters(quiz);
       contentJson = buildInteractiveBookContent(chapters, quiz.questions, quiz);
       h5pJson = {
         title: quiz.name || 'Interactive Book',
@@ -2257,8 +2252,8 @@ export const STANDALONE_TYPES = INTERACTIVE_BOOK_UNSUPPORTED_TYPES;
  * @returns {Object} IB chapter node
  */
 export function buildIBChapter(chapter, questions, quiz) {
-  const idSet = new Set((chapter.questionIds || []).map(id => String(id)));
-  const chapterQuestions = questions.filter(q => idSet.has(String(q._id)));
+  const byId = new Map(questions.map(question => [String(question._id), question]));
+  const chapterQuestions = [...new Set((chapter.questionIds || []).map(String))].map(id => byId.get(id)).filter(Boolean);
   assertTextActivityContainer(chapterQuestions, 'interactive-book');
   const embeddable = chapterQuestions.filter(q => !INTERACTIVE_BOOK_UNSUPPORTED_TYPES.has(q.type));
 

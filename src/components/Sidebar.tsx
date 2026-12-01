@@ -404,18 +404,17 @@ const Sidebar = ({ isOpen = false, onClose, collapsed = false, onToggleCollapse 
                               const questionCount = typeof quiz === 'string' ? 0 : (quiz.questions?.length || 0);
                               
                               return (
-                                <div
-                                    key={quizId}
-                                    className={`quiz-item ${activeQuiz === quizId ? 'active' : ''}`}
-                                    onClick={() => handleQuizClick(folder._id, quizId)}
+                                <button
+                                  type="button"
+                                  key={quizId}
+                                  className={`quiz-item ${activeQuiz === quizId ? 'active' : ''}`}
+                                  aria-current={activeQuiz === quizId ? 'page' : undefined}
+                                  aria-label={`${quizName}, ${questionCount} question${questionCount === 1 ? '' : 's'}`}
+                                  onClick={() => handleQuizClick(folder._id, quizId)}
                                 >
-                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                    <span>{quizName}</span>
-                                    <span style={{ fontSize: 'var(--font-size-sm)', opacity: 0.7 }}>
-                                      {questionCount} question{questionCount === 1 ? '' : 's'}
-                                    </span>
-                                  </div>
-                                </div>
+                                  <span className="quiz-item-name" title={quizName}>{quizName}</span>
+                                  <span className="quiz-item-count" aria-hidden="true" title={`${questionCount} question${questionCount === 1 ? '' : 's'}`}>{questionCount}</span>
+                                </button>
                               );
                             })}
                             

@@ -2,13 +2,15 @@ import { ownerImageDescriptionVersionSummary } from './ownedImageDescriptionVers
 import { ownerAudioNarrationVersionSummary } from './audioNarrationVersionSummary.js';
 import { ownerIFrameTextVersionSummary } from './iframeTextVersionSummary.js';
 import { ownerArScavengerVersionSummary } from './arScavengerVersionSummary.js';
-import { updateTeachingRequirements, reconcileQuestionCount } from './teachingRequirements.js';
+import { updateTeachingRequirements, reconcileQuestionCount, readRequestedActivityShape } from './teachingRequirements.js';
 import { authoringOperation, withAuthoringOperations } from './authoringOperations.js';
 import { readAuthoringTokenUsage, summarizeModelTokenReceipts } from './authoringTokenUsage.js';
 import { resolveAuthoringContext, ensureDraftCourse } from './authoringContext.js';
 import { runAuthoringAgent, canResumeAuthoringAgent } from './authoringAgent.js';
 import { runCourseQuestionRevision } from './courseQuestionRevision.js';
 import { authoringModeForRequest } from './authoringMode.js';
+import { isBookQuestion } from '../interactiveBookChapters.js';
+import { getH5PTypeAdapter } from '../../config/h5pTypeAdapterRegistry.js';
 import { authoringMaterialExcluded, rebaseAuthoringTaskContext, loadAuthoringTaskContext, mergeAuthoringTaskContext, authoringScopeHash } from './authoringTaskContext.js';
 import { proposeNativeActivityPlan, proposeNativeActivityRevision, buildNativeActivityCandidate, validateNativeSourceContract, nativeActivityInputHash } from './nativeActivityAuthoring.js';
 import { queueAuthoringMessage, promoteAuthoringMessages } from './authoringQueue.js';
@@ -243,7 +245,7 @@ async function enqueue(session, kind, input) {
 
 export async function authoringCommand(owner, id, kind, body) {
   const session = await ownedSession(owner, id);
-  if (!['message', 'approve', 'retry', 'accept', 'reject', 'restore', 'save_objectives'].includes(kind)) fail('Unknown command.', 400);
+  if (!['message', 'approve', 'retry', 'accept', 'reject', 'restore', 'save_objectives', 'save_chapters'].includes(kind)) fail('Unknown command.', 400);
   if (kind === 'save_objectives' && (!Array.isArray(body.objectives) || !body.objectives.length || body.objectives.length > 8
     || body.objectives.some(objective => typeof objective?.id !== 'string' || typeof objective.text !== 'string'
       || !objective.text.trim() || objective.text.trim().length > 500)
@@ -285,6 +287,19 @@ export async function authoringCommand(owner, id, kind, body) {
       if (!Number.isInteger(body.assistantRevision) || body.assistantRevision < 0) fail('Reload the current objective proposal before editing.', 400, 'AUTHORING_OBJECTIVES_INPUT');
       input.assistantRevision = body.assistantRevision;
     }
+  }
+  if (kind === 'save_chapters') {
+    if (!objectId(body.versionId) || !Array.isArray(body.chapters) || !body.chapters.length
+      || body.chapters.some(chapter => typeof chapter?.title !== 'string' || !Array.isArray(chapter.questionIds)
+        || !chapter.questionIds.length || chapter.questionIds.some(id => !objectId(id))
+        || !['column', 'question-set'].includes(chapter.containerType)
+        || !Number.isFinite(chapter.passPercentage) || chapter.passPercentage < 0 || chapter.passPercentage > 100
+        || typeof chapter.disableBackwardsNavigation !== 'boolean' || typeof chapter.randomizeQuestions !== 'boolean')) {
+      fail('Choose chapters with valid question assignments and settings.', 400, 'AUTHORING_CHAPTER_INPUT');
+    }
+    input.versionId = body.versionId;
+    input.chapters = body.chapters.map(({ title, questionIds, containerType, passPercentage, disableBackwardsNavigation, randomizeQuestions }) =>
+      ({ title: title.trim() || 'Chapter', questionIds, containerType, passPercentage, disableBackwardsNavigation, randomizeQuestions }));
   }
   if (kind === 'retry') {
     const priorRequest = await Run.findOne({ owner, requestId: body.requestId });
@@ -334,6 +349,14 @@ async function teachingHistory(session, owner) {
     .sort({ _id: -1 }).limit(12).lean();
 }
 
+function assertAuthoringMaterialsProcessed(materials) {
+  const failed = materials.find(material => material.processingStatus === 'failed');
+  if (!failed) return;
+  const indexed = /^Material indexing incomplete: (\d+ of \d+) chunks embedded\./.exec(failed.processingError?.message || '');
+  const reason = indexed ? `text was extracted, but only ${indexed[1]} sections were indexed for search` : 'processing failed';
+  fail(`“${failed.name}” could not be used because ${reason}. Choose Retry processing on the attachment, then Resume task.`, 409, 'AUTHORING_MATERIAL_PROCESSING_FAILED');
+}
+
 async function perform(run, session, guard, checkpoint, signal) {
   const owner = String(session.owner);
   const user = userFor(owner);
@@ -341,6 +364,43 @@ async function perform(run, session, guard, checkpoint, signal) {
   const patch = async values => { await guard(); return Session.updateOne({ _id: session._id, activeRunId: run._id }, { $set: values }); };
   const message = async (text, clarification = [], suggestedMode) => { await guard(); return say(session, `result-${run._id}`, 'assistant', text, run._id, clarification, suggestedMode); };
   const current = session.currentVersionId ? await Version.findOne({ _id: session.currentVersionId, owner, sessionId: session._id }) : null;
+  if (run.kind === 'save_chapters') {
+    if (current && String(current.runId) === String(run._id)) {
+      await Version.updateOne({ _id: current._id, owner }, { $set: { state: 'accepted' } });
+      await patch({ status: 'ready', error: '' });
+      return true;
+    }
+    if (!current?.library?.startsWith('H5P.InteractiveBook ') || current.representation !== 'course-linked'
+      || String(current._id) !== run.input.versionId || session.candidateVersionId) {
+      fail('Open the latest accepted Interactive Book before editing its chapters.');
+    }
+    let version = await Version.findOne({ runId: run._id, owner, sessionId: session._id });
+    if (!version) {
+      const course = await readCourseSnapshot(session);
+      if (course.fingerprint !== session.publishedFingerprint) fail('The linked course changed. Refresh the course before editing its chapters.');
+      // Accepted question revisions can publish new IDs. Translate the version's
+      // stable preview order to the corresponding IDs in the live course.
+      const liveQuestions = course.snapshot.questions;
+      const byVersionId = new Map(current.snapshot.questions.map((question, index) => [String(question._id), liveQuestions[index]]));
+      const assigned = new Set();
+      const chapters = run.input.chapters.map(chapter => ({
+        ...chapter, questionIds: chapter.questionIds.map(id => {
+          const question = byVersionId.get(id);
+          if (!question || !isBookQuestion(question) || !getH5PTypeAdapter(question.type)?.containers.includes(chapter.containerType)
+            || assigned.has(question._id)) fail('Assign each compatible question to one chapter.', 422, 'AUTHORING_CHAPTER_INPUT');
+          assigned.add(question._id);
+          return question._id;
+        })
+      }));
+      if (assigned.size !== liveQuestions.filter(isBookQuestion).length) fail('Assign every book question to a chapter.', 422, 'AUTHORING_CHAPTER_INPUT');
+      await checkpoint('chapter_packaging');
+      version = await createVersion({ session, run, snapshot: { ...course.snapshot, chapters },
+        title: current.title, summary: 'Updated Interactive Book chapters.', changes: ['Organized existing questions into chapters'],
+        teachingBrief: current.teachingBrief, assertActive: guard });
+    }
+    await acceptVersion(session, version, run, guard);
+    return true;
+  }
   if (run.kind === 'message') {
     const spec = updateTeachingRequirements(session.teachingRequirements, run.input.text, run.input.requestId);
     const mode = authoringModeForRequest(session.mode, run.input.text, run.input.mode);
@@ -392,6 +452,15 @@ async function perform(run, session, guard, checkpoint, signal) {
   }
   if (run.kind === 'retry' && run.input.resumeRunId && !run.nativeActivityState) {
     if (previous?.kind === 'manual') fail('Return to the advanced editor and save again to retry that manual edit.');
+    if (previous?.kind === 'save_chapters') {
+      const saved = await Version.findOne({ runId: previous._id, owner, sessionId: session._id });
+      if (saved) {
+        await acceptVersion(session, saved, { _id: run._id, kind: 'save_chapters' }, guard);
+        await Version.updateOne({ _id: saved._id, owner }, { $set: { state: 'accepted' } });
+        await patch({ status: 'ready', error: '' });
+        return true;
+      }
+    }
     if (previous?.kind === 'message' && String(previous.baseVersionId || '') !== String(session.currentVersionId || '')) {
       fail('The accepted activity changed after that request. Send a new instruction against its current version.');
     }
@@ -399,7 +468,7 @@ async function perform(run, session, guard, checkpoint, signal) {
     const resumesRequirements = previous?.kind === 'message' && (previous.continuePlanning
       || (session.requirementsReady && (session.requirementAnswers || []).some(answer => answer.requestId === previous.input?.requestId)));
     if (resumesRequirements || (previous?.kind === 'create' && previous.continuePlanning)) run.continuePlanning = true;
-    if (previous && !run.continuePlanning && ['create', 'message', 'accept', 'reject', 'restore', 'save_objectives'].includes(previous.kind)) {
+    if (previous && !run.continuePlanning && ['create', 'message', 'accept', 'reject', 'restore', 'save_objectives', 'save_chapters'].includes(previous.kind)) {
       return perform({ ...run.toObject(), _id: run._id, kind: previous.kind, input: previous.input,
         agentState: canResumeAuthoringAgent(planningReceipt || previous) ? (planningReceipt || previous).agentState : undefined,
         questionRevisionState: previous.result?.questionRevision, explicitQuestionResume: !!previous.result?.questionRevision,
@@ -535,7 +604,7 @@ async function perform(run, session, guard, checkpoint, signal) {
         decision: { action: 'revise_questions', questionIndices: [], targetQuestionCount: target,
           objectiveChanges: { authorizationQuote: 'Update learning objectives as follows, keeping their material scope and exclusions.', updates } },
         signal, guard, checkpoint, resumeState: run.result?.questionRevision, explicitResume: run.explicitQuestionResume === true,
-        allowedQuestionTypes: getAssistantQuestionTypes().map(type => type.questionType) });
+        allowedQuestionTypes: getAssistantQuestionTypes(undefined, baseline.snapshot.settings?.targetFormat).map(type => type.questionType) });
       if (output.ready === false) { await message(output.diagnostic.message, output.diagnostic.clarification); await patch({ status: current ? 'ready' : 'needs_attention' }); return true; }
       await checkpoint('output_saved', { ...output, ...(run.result?.questionRevision ? { questionRevision: run.result.questionRevision } : {}) });
       return finishCandidate(run, session, output, guard);
@@ -578,7 +647,24 @@ async function perform(run, session, guard, checkpoint, signal) {
   }
   if (['create', 'message', 'retry'].includes(run.kind) && !run.continuePlanning && !session.assistantId && !current) {
     const latest = run.kind === 'message' ? run.input.text : session.instructions;
+    if (session.mode === 'build' && session.materialIds.length) {
+      const { materials } = await resolveAuthoringContext(owner, { courseId: String(session.courseId), materialIds: session.materialIds.map(String) });
+      const selected = materials.filter(material => !authoringMaterialExcluded(session, material, latest));
+      assertAuthoringMaterialsProcessed(selected);
+      if (selected.some(material => !isMaterialReady(material))) {
+        await patch({ status: 'waiting_for_materials' }); return false;
+      }
+    }
     const history = await teachingHistory(session, owner);
+    // Restore layout and diversity constraints from older conversations whose
+    // teaching specifications predate these structured fields.
+    const fields = { ...session.teachingRequirements?.fields };
+    for (const entry of history.filter(row => row.role === 'user')) {
+      for (const [key, item] of Object.entries(readRequestedActivityShape(entry.text))) {
+        fields[key] ??= { ...item, source: 'instructor' };
+      }
+    }
+    session.teachingRequirements = { ...session.teachingRequirements, fields };
     if (session.nativePlan) {
       const saved = await savedNativeActivity(session, owner);
       session.nativeFailure = saved?.failure || null;
@@ -595,7 +681,9 @@ async function perform(run, session, guard, checkpoint, signal) {
     const taskContext = rebaseAuthoringTaskContext(session.taskContext, { ...session.toObject(), ...context }, session);
     await patch({ ...context, taskContext }); Object.assign(session, context, { taskContext });
     if (decision.action === 'build_native_plan') {
-      if (resolved.materials.some(material => !isMaterialReady(material))) {
+      const selected = resolved.materials.filter(material => context.materialIds.some(id => String(id) === String(material._id)));
+      assertAuthoringMaterialsProcessed(selected);
+      if (selected.some(material => !isMaterialReady(material))) {
         await patch({ status: 'waiting_for_materials' }); return false;
       }
       const teachingBrief = await prepareNativeTeaching({ session, run, latestRequest: latest, guard, checkpoint, signal,
@@ -630,7 +718,7 @@ async function perform(run, session, guard, checkpoint, signal) {
     if (session.nativePlan) { await patch({ nativePlan: null }); session.nativePlan = null; }
     const materials = await Material.find({ _id: { $in: session.materialIds }, folder: session.courseId, uploadedBy: owner });
     if (materials.length !== session.materialIds.length) fail('A selected material is no longer available.', 404);
-    if (materials.some(m => m.processingStatus === 'failed')) fail('A material could not be processed. Retry it in Materials, then resume this task.');
+    assertAuthoringMaterialsProcessed(materials);
     if (materials.some(m => !isMaterialReady(m))) { await patch({ status: 'waiting_for_materials' }); return false; }
     if (!await prepareRequirements(materials, run.kind === 'message' ? run.input.text : undefined)) return true;
     await guard();
@@ -641,7 +729,7 @@ async function perform(run, session, guard, checkpoint, signal) {
     if (!session.assistantId) {
       const materials = await Material.find({ _id: { $in: session.materialIds }, folder: session.courseId, uploadedBy: owner });
       if (materials.length !== session.materialIds.length) fail('A selected material is no longer available.', 404);
-      if (materials.some(m => m.processingStatus === 'failed')) fail('A material could not be processed. Retry it in Materials, then resume this task.');
+      assertAuthoringMaterialsProcessed(materials);
       if (materials.some(m => !isMaterialReady(m))) { await patch({ status: 'waiting_for_materials' }); return false; }
       if (!await prepareRequirements(materials)) return true;
       await checkpoint('dispatch_planning');
@@ -805,7 +893,7 @@ async function perform(run, session, guard, checkpoint, signal) {
   const assistant = session.assistantId ? await readAssistantSession(owner, String(session.assistantId)) : null;
   if (!current && !canReviseAssistantPlan(assistant)) fail('Wait for the teaching plan before sending changes.');
   const history = await teachingHistory(session, owner);
-  const allowedQuestionTypes = getAssistantQuestionTypes().map(type => type.questionType);
+  const allowedQuestionTypes = getAssistantQuestionTypes(undefined, assistant?.targetFormat || current?.snapshot?.settings?.targetFormat).map(type => type.questionType);
   const rawDecision = await runAuthoringAgent({ session, run, latestRequest: run.input.text, history, userId: owner, signal, guard, checkpoint,
     current, assistant, allowedQuestionTypes, nativeTools: await supportsNativeAgentTools(owner) });
   await guard();
@@ -838,7 +926,8 @@ async function perform(run, session, guard, checkpoint, signal) {
     }
     const proposed = await proposeAssistantPlan({ instructions: effectiveTeachingBrief(session), currentPlan: assistant.plan, revisionRequest: run.input.text,
       objectives, context: context.context, sources: assistant.sources || context.sources || [], teachingBrief: assistant.teachingBrief,
-      targetQuestionCount: session.teachingRequirements?.fields?.questionCount?.value, userId: owner, signal });
+      targetFormat: assistant.targetFormat, targetQuestionCount: session.teachingRequirements?.fields?.questionCount?.value,
+      targetQuestionTypeCount: session.teachingRequirements?.fields?.questionTypeCount?.value, userId: owner, signal });
     const plan = proposed.some(row => row.questionTasks) ? proposed : reconcileQuestionCount(proposed, session.teachingRequirements);
     await guard();
     await updateAssistantPlan(user, assistant.id, { revision: assistant.revision, objectives, plan }, { teachingRequirements: session.teachingRequirements });

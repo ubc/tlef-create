@@ -296,6 +296,20 @@ describe('separate, bounded model stages', () => {
     expect(completion.mock.calls[1][0].prompt).toContain('previous validated plan allocated 2');
   });
 
+  test('replans an Interactive Book draft that repeats a type when two distinct types are required', async () => {
+    const twoTypes = [
+      { ...row, count: 1, questionTasks: [questionTasks[0]] },
+      { ...row, questionType: 'documentation-tool', count: 1, questionTasks: [questionTasks[1]] }
+    ];
+    completion.mockResolvedValueOnce({ content: JSON.stringify(planResponse()) })
+      .mockResolvedValueOnce({ content: JSON.stringify(planResponse({ plan: twoTypes })) });
+    const plan = await proposeAssistantPlan({ ...request, objectives, catalog: getStudioCatalog(),
+      targetFormat: 'interactive-book', targetQuestionCount: 2, targetQuestionTypeCount: 2 });
+    expect(plan.map(item => item.questionType)).toEqual(['multiple-choice', 'documentation-tool']);
+    expect(completion.mock.calls[1][0].prompt).toContain('previous plan used 1 distinct question types');
+    expect(completion.mock.calls[1][0].prompt).toContain('ACTIVITY LAYOUT: interactive-book');
+  });
+
   test('two valid but undersized plans stop without changing the teacher requirement or synthesizing tasks', async () => {
     completion.mockResolvedValue({ content: JSON.stringify(planResponse()) });
     await expect(proposeAssistantPlan({ ...request, objectives, catalog, targetQuestionCount: 15 })).rejects.toMatchObject({ code: 'H5P_ASSISTANT_COUNT_MISMATCH', status: 422 });

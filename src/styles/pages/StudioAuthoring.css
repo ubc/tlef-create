@@ -118,6 +118,7 @@
 .authoring-artifact-header { display:flex; justify-content:space-between; align-items:center; padding:17px 20px 10px; }
 .authoring-artifact-header strong { font-size:12px; font-weight:550; }
 .authoring-artifact-header svg { color:var(--studio-muted); }
+.authoring-artifact-header .authoring-edit-chapters { margin-left:auto; white-space:nowrap; }
 .authoring-version-badge { background:var(--studio-hover); border:1px solid var(--studio-line); border-radius:5px; color:var(--studio-muted); padding:2px 5px; font-size:9px; }
 .authoring-tabs { display:flex; gap:18px; border-bottom:1px solid var(--aw-line); padding:0 20px; }
 .authoring-tabs button { padding:12px 0; border:0; border-bottom:2px solid transparent; background:transparent; color:var(--studio-muted); font-size:11px; }

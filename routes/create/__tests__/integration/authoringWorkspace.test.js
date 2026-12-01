@@ -32,7 +32,8 @@ jest.unstable_mockModule('../../services/studioAssistantService.js', () => ({
 const nativeTeaching = jest.fn();
 jest.unstable_mockModule('../../services/authoring/authoringNativeTeaching.js', () => ({ prepareNativeTeaching: nativeTeaching }));
 jest.unstable_mockModule('../../services/h5pExportService.js', () => ({
-  buildNativeH5PDocument: async snapshot => ({ library: 'H5P.Column 1.18', metadata: { title: snapshot.name },
+  buildNativeH5PDocument: async (snapshot, options) => ({ library: options?.containerMode === 'interactive-book'
+    ? 'H5P.InteractiveBook 1.11' : 'H5P.Column 1.18', metadata: { title: snapshot.name },
     parameters: { content: snapshot.questions.map(q => ({ text: q.questionText })) } })
 }));
 const complete = jest.fn();
@@ -652,6 +653,24 @@ describe('durable Studio authoring', () => {
     expect(assess).not.toHaveBeenCalled();
     expect(start).not.toHaveBeenCalled();
   });
+  test('a failed upload stops before the agent and resumes the same request after processing', async () => {
+    const f = await fixture();
+    await f.material.markAsFailed('Material indexing incomplete: 42 of 44 chunks embedded. Retry processing to rebuild the complete material.');
+    const created = await createAuthoringSession(f.owner, f.body);
+    const failed = await settle(f.owner, created.id);
+    expect(failed.status).toBe('needs_attention');
+    expect(failed.error).toContain('only 42 of 44 sections were indexed for search');
+    expect(failed.error).toContain('Retry processing');
+    expect(agent).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+    await f.material.markAsCompleted();
+    await authoringCommand(f.owner, failed.id, 'retry', { requestId: randomUUID(), revision: failed.revision });
+    const planned = await settle(f.owner, created.id);
+    expect(planned.status).toBe('awaiting_approval');
+    expect(planned.materialIds).toEqual(f.body.materialIds);
+    expect(agent).toHaveBeenCalledTimes(1);
+  });
+
   test('asks for teaching choices before planning, then keeps the answers and waits for plan approval', async () => {
     const f = await fixture();
     const clarification = [{ question: 'How many questions?', options: ['One', 'Three'] }];
@@ -799,6 +818,32 @@ describe('durable Studio authoring', () => {
     expect(done.messages[0].text).toBe(f.body.instructions);
     await expect(readAuthoringSession(String(new mongoose.Types.ObjectId()), plan.id)).rejects.toMatchObject({ status: 404 });
   });
+  test('saving Interactive Book chapters creates a version while preserving the saved question and objective IDs', async () => {
+    const f = await fixture();
+    await Quiz.updateOne({ _id: f.quiz._id }, { $set: { 'settings.targetFormat': 'interactive-book' } });
+    const initial = await ready(f);
+    const [first, second] = f.questions.map(question => String(question._id));
+    expect(initial.versions[0].chapters[0].questionIds).toEqual([first, second]);
+    await Quiz.updateOne({ _id: f.quiz._id }, { $set: { 'progress.reviewCompleted': true } });
+    const request = { requestId: randomUUID(), revision: initial.revision, versionId: initial.currentVersionId,
+      chapters: [{ title: 'Practice', questionIds: [second, first], containerType: 'column', passPercentage: 50,
+        disableBackwardsNavigation: false, randomizeQuestions: false }] };
+    await authoringCommand(f.owner, initial.id, 'save_chapters', request);
+    const saved = await settle(f.owner, initial.id);
+    expect(saved.error).toBe('');
+    expect(saved.currentVersionId).not.toBe(initial.currentVersionId);
+    expect(saved.versions[0].chapters[0]).toMatchObject(request.chapters[0]);
+    expect(saved.versions[1].chapters[0].questionIds).toEqual([first, second]);
+    const quiz = await Quiz.findById(f.quiz._id);
+    expect(quiz.questions.map(String)).toEqual([first, second]);
+    expect(quiz.learningObjectives.map(String)).toEqual([String(f.questions[0].learningObjective)]);
+    expect(quiz.chapters[0].questionIds.map(String)).toEqual([second, first]);
+    expect(quiz.progress.reviewCompleted).toBe(true);
+    await authoringCommand(f.owner, initial.id, 'save_chapters', request);
+    expect((await readAuthoringSession(f.owner, initial.id)).versions).toHaveLength(2);
+    expect(generate).not.toHaveBeenCalled();
+  });
+
   test('produces a single-question candidate, accepts atomically, then restores the initial course snapshot', async () => {
     const f = await fixture(); const initial = await ready(f);
     const initialContent = await Content.findOne({ lumiContentId: initial.versions[0].contentId });

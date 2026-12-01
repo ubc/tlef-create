@@ -408,7 +408,7 @@ router.get('/quiz/:quizId/render', authenticateToken, validateQuizId, asyncHandl
       populate: { path: 'learningObjective', select: 'text order' },
       options: { sort: { order: 1 } }
     })
-    .populate('learningObjectives', 'text order');
+    .populate('learningObjectives', 'text order generationMetadata.title');
 
   if (!quiz) {
     return errorResponse(res, 'Quiz not found', 'NOT_FOUND', HTTP_STATUS.NOT_FOUND);
@@ -530,7 +530,7 @@ router.get('/quiz/:quizId/render', authenticateToken, validateQuizId, asyncHandl
     }
   }
 
-  const html = await renderLegacyH5PPreview(quiz.toObject(), questions, containerMode || 'column');
+  const html = await renderLegacyH5PPreview(quiz.toObject(), questions, textActivityFormat);
   applyGeneratedPreviewHeaders(res);
   return res.type('text/html').send(html);
 }));

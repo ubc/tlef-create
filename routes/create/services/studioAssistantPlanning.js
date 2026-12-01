@@ -1,5 +1,5 @@
 import { authoringOperation } from './authoring/authoringOperations.js';
-import { listAuthoringQuestionTypes } from './authoring/authoringActivityCapabilities.js';
+import { listAuthoringQuestionTypes, studioQuestionContainer } from './authoring/authoringActivityCapabilities.js';
 import { createHash } from 'node:crypto';
 import ragService from './ragService.js';
 import llmService from './llmService.js';
@@ -149,8 +149,9 @@ export async function buildAssistantContext(materials, { userId, signal } = {}) 
   return { ...result, materialFingerprint, materialSignature };
 }
 
-export function getAssistantQuestionTypes(catalog = getStudioCatalog()) {
-  return listAuthoringQuestionTypes({ container: 'column', catalog })
+export function getAssistantQuestionTypes(catalog = getStudioCatalog(), container = 'column', { withoutTemplates = false } = {}) {
+  return listAuthoringQuestionTypes({ container: studioQuestionContainer(container), catalog })
+    .filter(type => !withoutTemplates || type.mode === 'generate')
     .map(({ questionType, label, library }) => ({ questionType, label, library }));
 }
 
@@ -206,15 +207,15 @@ export function validateAssistantObjectives(objectives, trustedSources) {
 }
 
 /** Pass server-owned sources (including retained existing-LO sources) for client approvals. */
-export function validateAssistantApproval({ objectives, plan } = {}, catalog = getStudioCatalog(), trustedSources) {
+export function validateAssistantApproval({ objectives, plan } = {}, catalog = getStudioCatalog(), trustedSources, targetFormat = 'column') {
   const normalizedObjectives = normalizeObjectives(objectives, trustedSources);
   const objectiveIds = new Set(normalizedObjectives.map(objective => objective.id));
-  const types = new Set(getAssistantQuestionTypes(catalog).map(type => type.questionType));
+  const types = new Set(getAssistantQuestionTypes(catalog, targetFormat).map(type => type.questionType));
   if (!Array.isArray(plan) || !plan.length || plan.length > ASSISTANT_LIMITS.planRows) fail(`Keep 1–${ASSISTANT_LIMITS.planRows} activity plan rows.`);
   let totalQuestions = 0;
   const normalizedPlan = plan.map(row => {
     if (!object(row)) fail('An activity plan row is invalid.');
-    if (!types.has(row.questionType)) fail('This question type is not available for the assistant’s Column learning object.', 'H5P_ASSISTANT_UNSUPPORTED_TYPE');
+    if (!types.has(row.questionType)) fail('This question type is not available for the selected layout.', 'H5P_ASSISTANT_UNSUPPORTED_TYPE');
     if (!Number.isInteger(row.count) || row.count < 1 || row.count > ASSISTANT_LIMITS.questions) fail('Question counts must be whole numbers from 1 to 20.');
     const linked = uniqueIds(row.objectiveIds, 'Activity objective IDs', 1);
     if (!objectiveIds.has(linked[0])) fail('An activity refers to an unknown learning objective.');
@@ -313,30 +314,48 @@ export async function proposeAssistantObjectives({ instructions, context, source
 // A readable count mismatch is a known planning defect, unlike a missing or
 // unconfirmed model response. Only that defect can purchase one bounded replan.
 export async function proposeAssistantPlan(options) {
-  const { targetQuestionCount, onCountMismatch } = options;
+  const { targetQuestionCount, targetQuestionTypeCount, onCountMismatch, targetFormat = 'column' } = options;
   if (targetQuestionCount != null && (!Number.isInteger(targetQuestionCount) || targetQuestionCount < 1 || targetQuestionCount > ASSISTANT_LIMITS.questions)) {
     fail('The confirmed question count must be between 1 and 20.', 'H5P_ASSISTANT_INVALID_APPROVAL');
   }
+  if (targetQuestionTypeCount != null) {
+    const available = getAssistantQuestionTypes(options.catalog, targetFormat, { withoutTemplates: true }).length;
+    const maximum = Math.min(available, ASSISTANT_LIMITS.planRows, targetQuestionCount ?? ASSISTANT_LIMITS.questions);
+    if (!Number.isInteger(targetQuestionTypeCount) || targetQuestionTypeCount < 1 || targetQuestionTypeCount > maximum) {
+      fail(`The ${targetFormat} plan can use at most ${maximum} distinct AI-generatable types with the current question count and layout. Adjust the requested type count, total questions or layout.`, 'H5P_ASSISTANT_TYPE_COUNT_MISMATCH', 422);
+    }
+  }
   let previousPlan;
+  let countCorrection;
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const plan = await proposeAssistantPlanOnce({ ...options, ...(previousPlan ? { currentPlan: previousPlan,
-      countCorrection: `The previous validated plan allocated ${previousPlan.reduce((sum, row) => sum + row.count, 0)} questions, but the instructor explicitly requires exactly ${targetQuestionCount}. Rebuild the complete allocation with exactly ${targetQuestionCount} genuinely distinct per-question tasks. Preserve all original teaching constraints, source scope and relevant approved goals. Do not merely change count without supplying the matching tasks, repeat an existing task, or reduce the instructor's requested total.` } : {}) });
+    const plan = await proposeAssistantPlanOnce({ ...options, ...(previousPlan ? { currentPlan: previousPlan, countCorrection } : {}) });
     const actualCount = plan.reduce((sum, row) => sum + row.count, 0);
-    if (targetQuestionCount == null || actualCount === targetQuestionCount) return plan;
-    if (onCountMismatch) await onCountMismatch({ attempt, targetCount: targetQuestionCount, actualCount, plan });
-    if (attempt === 2) fail(`The plan still contains ${actualCount} questions after one planning correction; the confirmed requirement remains ${targetQuestionCount}. The saved learning objectives and teaching brief are preserved. Revise the task plan before generation.`, 'H5P_ASSISTANT_COUNT_MISMATCH', 422);
+    const actualTypes = new Set(plan.map(row => row.questionType)).size;
+    const totalWrong = targetQuestionCount != null && actualCount !== targetQuestionCount;
+    const typesWrong = targetQuestionTypeCount != null && actualTypes !== targetQuestionTypeCount;
+    if (!totalWrong && !typesWrong) return plan;
+    if (totalWrong && onCountMismatch) await onCountMismatch({ attempt, targetCount: targetQuestionCount, actualCount, plan });
+    if (attempt === 2) {
+      if (totalWrong) fail(`The plan still contains ${actualCount} questions after one planning correction; the confirmed requirement remains ${targetQuestionCount}. The saved learning objectives and teaching brief are preserved. Revise the task plan before generation.`, 'H5P_ASSISTANT_COUNT_MISMATCH', 422);
+      fail(`The plan contains ${actualTypes} distinct question types after one correction. The requested ${targetQuestionTypeCount} types are required before generation.`, 'H5P_ASSISTANT_TYPE_COUNT_MISMATCH', 422);
+    }
+    countCorrection = [
+      totalWrong && `The previous validated plan allocated ${actualCount} questions. Rebuild the complete allocation with exactly ${targetQuestionCount} genuinely distinct per-question tasks.`,
+      typesWrong && `The previous plan used ${actualTypes} distinct question types. Use exactly ${targetQuestionTypeCount} distinct questionType values.`,
+      'Preserve all original teaching constraints, source scope and relevant approved goals. Every question still needs a distinct task.'
+    ].filter(Boolean).join(' ');
     options.signal?.throwIfAborted();
     previousPlan = plan;
   }
 }
 
-async function proposeAssistantPlanOnce({ instructions, objectives, context, userId, catalog = getStudioCatalog(), signal, currentPlan, revisionRequest, sources, teachingBrief, onTeachingBrief, targetQuestionCount, countCorrection }) {
+async function proposeAssistantPlanOnce({ instructions, objectives, context, userId, catalog = getStudioCatalog(), signal, currentPlan, revisionRequest, sources, teachingBrief, onTeachingBrief, targetQuestionCount, targetQuestionTypeCount, targetFormat = 'column', countCorrection }) {
   const teacherInstructions = requestInputs(instructions, context, userId, signal);
   const normalizedObjectives = normalizeObjectives(objectives);
   const contextSources = (() => { try { return JSON.parse(context).sources || []; } catch { return []; } })();
   const trustedSources = normalizePlanningSources(sources || [...contextSources, ...normalizedObjectives.flatMap(objective => objective.sourceReferences)]);
   const readSources = trustedSources.filter(source => source.excerpt?.trim());
-  const types = getAssistantQuestionTypes(catalog);
+  const types = getAssistantQuestionTypes(catalog, targetFormat, { withoutTemplates: targetQuestionTypeCount != null });
   if (!types.length) fail('No compatible H5P question types are available. Contact support to restore the runtime.', 'H5P_ASSISTANT_UNAVAILABLE', 503);
   const schema = { name: 'studio_assistant_activity_plan', schema: {
     type: 'object', additionalProperties: false, required: ['plan', 'unsupportedRequirements', 'teachingOverview'], properties: {
@@ -363,6 +382,8 @@ async function proposeAssistantPlanOnce({ instructions, objectives, context, use
     'Recommend an editable activity plan for an existing CREATE learning object, using its saved learning objectives. A validated saved plan is required before generation; the instructor can request review first.', DATA_RULES,
     'Use only the supplied canonical questionType values. Return 1–8 rows with at most 20 questions in total. count means Question records generated in the original workflow, not separate H5P packages or repetitions inside one question. Each row links exactly one existing objective ID. Preserve requested counts, interactions, topics and exclusions. Include the complete specific teaching directions in each row instructions, so a later per-question generator can follow them. Do not merely say “see original prompt”.',
     ...(targetQuestionCount != null ? [`CONFIRMED INSTRUCTOR QUESTION COUNT: exactly ${targetQuestionCount}. The sum of every row.count MUST equal ${targetQuestionCount}, and each row's questionTasks.length MUST equal its count. A smaller recommendation cannot override this confirmed requirement.`] : []),
+    `ACTIVITY LAYOUT: ${targetFormat}. Choose only the types in this layout's allowed list. Follow the requested language in learner-facing instructions, questions, answers and feedback.`,
+    ...(targetQuestionTypeCount != null ? [`CONFIRMED DISTINCT QUESTION TYPES: Use exactly ${targetQuestionTypeCount} unique questionType values across the plan, each used at least once. Match types to the approved objectives and evidence. This is distinct from the total number of questions.`] : []),
     ...(countCorrection ? [`PROGRAMMATIC PLAN VALIDATION: ${countCorrection}`] : []),
     'Put the number of questions only in count. Write row instructions as common constraints for ONE question, because each item is generated and reviewed independently. A row may group the same objective and question type with different questionTasks; use separate rows when the objective, type or common constraints differ. Never ask an individual generator to create the whole batch.',
     'Give every planned Question record its own questionTasks entry; questionTasks.length must equal count. Each task needs a distinct focus and specific single-question instructions. Under the same objective vary the actual cognitive step, misconception, evidence-based scenario, or application; changing names/numbers alone is insufficient. Keep every task aligned with the objective and the instructor’s requested topics and exclusions. Match the cognitive level that the materials teach. Check the whole task allocation for repeated stems and missing required concepts before returning it. Do not add unsupported facts merely to achieve variety.',
@@ -393,7 +414,7 @@ async function proposeAssistantPlanOnce({ instructions, objectives, context, use
         promptBased: !normalizedObjectives.find(objective => objective.id === row.objectiveIds?.[0])?.sourceReferences.length });
       return value;
     });
-    const validated = validateAssistantApproval({ objectives: normalizedObjectives, plan }, catalog, trustedSources).plan;
+    const validated = validateAssistantApproval({ objectives: normalizedObjectives, plan }, catalog, trustedSources, targetFormat).plan;
     const updatedBrief = applyTeachingOverview(teachingBrief || { summary: '', materials: [...new Set(trustedSources.map(source => source.materialId))].map(id => ({ id })) }, response.teachingOverview, trustedSources);
     if (onTeachingBrief && teachingBrief) await onTeachingBrief(updatedBrief);
     return validated;

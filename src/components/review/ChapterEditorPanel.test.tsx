@@ -20,6 +20,20 @@ const setup = (containerType: 'column' | 'question-set', questionIds?: string[])
 };
 
 describe('chapter container compatibility', () => {
+  it('moves a saved question to a different chapter without duplicating it', async () => {
+    const [first, second] = questions;
+    const saveChapters = vi.fn().mockResolvedValue(undefined);
+    render(<ChapterEditorPanel quizId="quiz" questions={[first, second]} learningObjectives={[]} initialChapters={[
+      { ...chapter('column', [first._id]), title: 'First chapter' },
+      { ...chapter('column', [second._id]), _id: 'second', title: 'Second chapter' }
+    ]} onClose={vi.fn()} saveChapters={saveChapters} showNotification={vi.fn()} />);
+    fireEvent.change(screen.getByRole('combobox', { name: 'Move Source task 1 to chapter' }), { target: { value: 'second' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Chapters' }));
+    await waitFor(() => expect(saveChapters).toHaveBeenCalledWith([expect.objectContaining({
+      title: 'Second chapter', questionIds: [second._id, first._id]
+    })]));
+  });
+
   it.each(['column', 'question-set'] as const)('keeps Multimedia Choice available in a %s chapter with its native score', async containerType => {
     render(<ChapterEditorPanel quizId="quiz" questions={[{ _id: 'choices', type: 'multimedia-choice', questionText: 'Read the teacher image choices.' } as ExtendedQuestion]} learningObjectives={[]}
       initialChapters={[chapter(containerType, ['choices'])]} onClose={vi.fn()} onSaved={vi.fn()} showNotification={vi.fn()} />);

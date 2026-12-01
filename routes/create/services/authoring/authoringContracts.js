@@ -3,6 +3,7 @@ import { getH5PTypesForContainer } from '../../config/h5pTypeAdapterRegistry.js'
 import { normalizeObjectiveChanges } from './courseObjectiveRevision.js';
 import { normalizeClarification } from './authoringClarification.js';
 import { extractBalancedJson } from '../../utils/openAIRequestUtils.js';
+import { resolveInteractiveBookChapters } from '../interactiveBookChapters.js';
 
 export const digest = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export const stableId = value => digest(value).slice(0, 24);
@@ -116,6 +117,7 @@ const referenceId = value => value && typeof value === 'object'
   ? String(value._id || value.id || '') : value ? String(value) : '';
 const teachingPlanSummary = snapshot => snapshot ? {
   objectives: (snapshot.learningObjectives || []).map(lo => ({ id: referenceId(lo), text: lo.text,
+    title: lo.generationMetadata?.title, order: lo.order,
     sourceReferences: lo.sourceReferences || [] })),
   plan: (snapshot.settings?.planItems || []).map((row, index) => {
     const id = referenceId(row.learningObjective);
@@ -131,9 +133,11 @@ export const versionSummary = version => ({
   representation: version.representation, state: version.state, createdAt: version.createdAt,
   reviewSummary: version.reviewSummary || null, sourceReferences: version.sourceReferences || [],
   teachingPlan: teachingPlanSummary(version.snapshot),
+  ...(version.representation === 'course-linked' && version.library?.startsWith('H5P.InteractiveBook ') && version.snapshot
+    ? { chapters: resolveInteractiveBookChapters(version.snapshot) } : {}),
   teachingBrief: version.teachingBrief || null,
   questions: (version.snapshot?.questions || []).map((q, index) => ({ id: String(q._id), index: index + 1,
-    type: q.type, text: q.questionText, explanation: q.explanation,
+    type: q.type, text: q.questionText, explanation: q.explanation, learningObjectiveId: referenceId(q.learningObjective),
     reviewSummary: q.generationMetadata?.reviewSummary || null,
     ...(q.generationMetadata?.reviewFlags?.issues?.length ? { reviewFlags: q.generationMetadata.reviewFlags } : {}),
     sourceReferences: q.generationMetadata?.sourceReferences || [] }))

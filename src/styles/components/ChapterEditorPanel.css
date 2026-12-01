@@ -21,6 +21,11 @@
   box-shadow: -4px 0 24px rgba(0, 0, 0, 0.12);
 }
 
+.chapter-save-error {
+  margin: 0;
+  padding: 8px 16px;
+}
+
 .chapter-editor-header {
   display: flex;
   align-items: center;
@@ -103,7 +108,8 @@
   border-bottom: 1px solid var(--color-primary);
 }
 
-.chapter-type-select {
+.chapter-type-select,
+.chapter-move-select {
   font-size: 0.75rem;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
@@ -112,6 +118,10 @@
   color: var(--color-foreground);
   cursor: pointer;
   flex-shrink: 0;
+}
+
+.chapter-move-select {
+  max-width: 7.5rem;
 }
 
 .chapter-delete-btn {

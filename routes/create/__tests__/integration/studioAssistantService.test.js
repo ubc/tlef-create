@@ -107,6 +107,16 @@ function planEdit(session, changes = {}) {
 }
 
 describe('assistant and canonical course workflow share the same records', () => {
+  test('saves a requested H5P playbook as an Interactive Book on the canonical learning object', async () => {
+    const f = await fixture();
+    const result = await createAssistantSession(f.user, { ...f.body,
+      instructions: 'Create an English H5P playbook based on the supplied course material.' });
+    expect(result).toMatchObject({ status: 'awaiting_approval', targetFormat: 'interactive-book' });
+    const quiz = await Quiz.findById(result.quizId);
+    expect(quiz.settings.targetFormat).toBe('interactive-book');
+    expect(quiz.settings.planItems.map(item => item.type)).toEqual(['multiple-choice']);
+  });
+
   test('LO-only brainstorming saves an editable teaching brief without planning questions and objective edits replay once', async () => {
     const f = await fixture();
     const body = { ...f.body, materialIds: [], promptBased: true, instructions: 'Brainstorm learning objectives for evaporation.' };

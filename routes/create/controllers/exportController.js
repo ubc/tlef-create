@@ -25,7 +25,7 @@ async function loadQuizForExport(quizId, userId) {
       populate: { path: 'learningObjective', select: 'text order' },
       options: { sort: { order: 1 } }
     })
-    .populate('learningObjectives', 'text order');
+    .populate('learningObjectives', 'text order generationMetadata.title');
 }
 
 /**
@@ -264,7 +264,7 @@ router.get('/:quizId/preview', authenticateToken, validateQuizId, asyncHandler(a
       populate: { path: 'learningObjective', select: 'text order' },
       options: { sort: { order: 1 } }
     })
-    .populate('learningObjectives', 'text order')
+    .populate('learningObjectives', 'text order generationMetadata.title')
     .populate('activePlan', 'approach distribution');
 
   if (!quiz) return notFoundResponse(res, 'Quiz');

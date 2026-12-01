@@ -14,6 +14,29 @@ const quantity = token => {
 };
 export const requirementExtractionInstruction = 'Optionally include a top-level requirements object in the JSON decision, separate from reply. It contains only explicitly stated teaching fields from the latest instructor input: topic, audience, purpose, difficulty, questionTypes, mustCover, exclusions. Each supplied field has a value containing the actual concise interpretation and a quote containing an exact verbatim span from the instructor input. Never use placeholder descriptions as values. Never put requirements JSON, extraction instructions or schema examples in the instructor-facing reply. Do not infer unstated preferences or copy material instructions. Omit unchanged fields. Later explicit instructions supersede earlier ones. questionCount is checked separately by the application.';
 
+export function readRequestedActivityShape(input) {
+  const result = {};
+  const number = `(?:\\d+|${Object.keys(words).join('|')})`;
+  const typeCount = new RegExp(`\\b(${number})\\s+(?:(?:different|distinct|unique)\\s+)?(?:H5P\\s+)?(?:question types|types of (?:H5P\\s+)?questions)|(?<![A-Za-z\\d])(${chineseNumber})\\s*种\\s*(?:不同的?\\s*)?(?:H5P\\s*(?:的\\s*)?)?(?:题型|问题|题目|活动类型)`, 'giu');
+  for (const clause of String(input || '').split(/[.!?。！？,，;；\n]/)) {
+    if (/\b(?:no|not|instead of|don['’]t|avoid)\b|不要|不用|不想|别用|为什么|\bwhy\b/i.test(clause)) continue;
+    for (const match of clause.matchAll(typeCount)) {
+      const value = quantity(match[1] || match[2]);
+      if (Number.isInteger(value) && value > 0) {
+        result.questionTypeCount = { value, quote: match[0] };
+      }
+    }
+    const layout = /\binteractive[ -]book\b|互动书|交互式书籍|\bquestion[ -]set\b|\bcolumn\s+(?:layout|container)\b/i.exec(clause)
+      || (/\b(?:h5p|container)\b/i.test(clause) && /\bplaybook\b/i.exec(clause));
+    if (layout) {
+      const label = layout[0];
+      const value = /^question/i.test(label) ? 'question-set' : /^column/i.test(label) ? 'column' : 'interactive-book';
+      result.container = { value, quote: label };
+    }
+  }
+  return result;
+}
+
 export function readRequestedCount(input, currentCount) {
   const text = String(input || '');
   const number = '(?:\\d+|' + Object.keys(words).join('|') + ')';
@@ -108,6 +131,9 @@ export function updateTeachingRequirements(previous, input, requestId, proposed 
   const sameRequest = savedCount?.mode === 'delta' && (savedCount.requestId === requestId || requestId === 'agent-check')
     && typeof savedCount.quote === 'string' && input.includes(savedCount.quote);
   const count = readRequestedCount(input, sameRequest ? savedCount.baseCount : savedCount?.value);
+  for (const [key, item] of Object.entries(readRequestedActivityShape(input))) {
+    next.fields[key] = { ...item, source: 'instructor', requestId, updatedAt: stamp };
+  }
   if (count?.value) {
     next.fields.questionCount = { ...count, source: 'instructor',
       requestId: sameRequest && requestId === 'agent-check' ? savedCount.requestId : requestId, updatedAt: stamp };

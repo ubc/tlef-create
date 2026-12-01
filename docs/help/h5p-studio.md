@@ -180,9 +180,15 @@ Attached context appears as icon chips above your message. Click a chip to open 
 
 Drop PDF or DOCX files onto the workspace or choose **Upload files**. Files upload automatically. Without a selected course, CREATE saves them in **Studio drafts**. Wait for upload to finish before sending; CREATE waits for processing before planning. If uploading fails, use **Retry upload** or remove the file. In an existing conversation, added context waits for your next message. Before a finished activity exists, changed context creates a fresh proposal with new source checks and follows the destination you requested. Previous course work is preserved. Start another conversation to move a finished activity to another course.
 
+If an attached file shows **Processing failed**, choose **Retry processing** on its attachment. CREATE rebuilds search for the same file. Once the file is ready, choose **Resume task** to continue the saved request. You can open the source document from the attachment while troubleshooting.
+
 Follow-up messages retain a bounded record of the source text ranges and learning objectives CREATE actually read. CREATE checks source access and changes before using these saved checks again. A new teaching topic, chapter restriction or exclusion discards older checks that could conflict with the new scope. Course evidence remains context; it cannot change your teaching requirements. CREATE can select up to eight saved LOs for an initial proposal, and the selected LOs determine that proposal.
 
 For an existing Learning Object with no saved questions, a new plan uses exactly the selected materials, including removal of previously assigned materials you omitted. Once the Learning Object has saved questions, its material selection must match the saved activity. Choose **New task** and create a new Learning Object to build with different materials; CREATE will explain this limit before paid planning.
+
+### Choose a quiz layout and question mix
+
+For a quiz in an **H5P playbook**, CREATE uses the **Interactive Book** layout. You can also name **Question Set** or request a **Column layout**. CREATE uses the selected layout's installed question types in the teaching plan, preview and H5P download. For example, “Create an English H5P playbook with five different question types. Choose the types for me” asks CREATE to match five compatible types to the learning objectives. The number of distinct types is separate from the total number of questions.
 
 ### Brainstorm learning objectives in conversation
 
@@ -246,6 +252,12 @@ available. A clear question request can also continue known unfinished failures
 within a two-round recovery limit while retaining checked questions. Unreadable
 responses, unknown save outcomes, cancellation, unavailable services and usage
 limits stop with saved progress rather than purchasing blind retries.
+
+### Edit Interactive Book chapters
+
+A new Interactive Book groups its questions into chapters by learning objective. In the preview of the current saved book, select **Edit chapters**. Use **By Question Type** to collect matching, ordering, and other interactions into separate chapters, or **By Learning Objective** to group them by teaching goal. You can also rename or add chapters and move questions. **Save Chapters** updates the linked Learning Object and creates a saved Studio version from the existing questions. That version shows the same chapter structure in **Preview** and **Download H5P**.
+
+For an existing book with all its questions in **Chapter 1**, open **Edit chapters**, choose your grouping, then save to update the book. You can reopen earlier versions from **Version history**.
 
 ## Revise an activity and restore a version
 

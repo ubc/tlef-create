@@ -4,12 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import AuthoringWorkspace from './AuthoringWorkspace';
 import { ApiError, type AuthoringSession, type AuthoringTeachingBrief } from '../../../services/api';
 
-const mocks = vi.hoisted(() => ({ context: vi.fn(), draftCourse: vi.fn(), stream: vi.fn(), folders: vi.fn(), materials: vi.fn(), uploadFiles: vi.fn(), reindexMaterial: vi.fn(), list: vi.fn(), get: vi.fn(), create: vi.fn(), command: vi.fn(), cancel: vi.fn(), savePlan: vi.fn(), publish: vi.fn(), confirm: vi.fn(), session: vi.fn(), open: vi.fn() }));
-vi.mock('../../../services/api', () => ({ ApiError: class ApiError extends Error { status = 0; }, foldersApi: { getFolders: mocks.folders }, materialsApi: { getMaterials: mocks.materials, uploadFiles: mocks.uploadFiles, reindexMaterial: mocks.reindexMaterial },
+const mocks = vi.hoisted(() => ({ context: vi.fn(), draftCourse: vi.fn(), stream: vi.fn(), folders: vi.fn(), materials: vi.fn(), uploadFiles: vi.fn(), reprocessMaterial: vi.fn(), reindexMaterial: vi.fn(), list: vi.fn(), get: vi.fn(), create: vi.fn(), command: vi.fn(), cancel: vi.fn(), savePlan: vi.fn(), publish: vi.fn(), confirm: vi.fn(), session: vi.fn(), open: vi.fn() }));
+vi.mock('../../../services/api', () => ({ ApiError: class ApiError extends Error { status = 0; }, foldersApi: { getFolders: mocks.folders }, materialsApi: { getMaterials: mocks.materials, uploadFiles: mocks.uploadFiles, reprocessMaterial: mocks.reprocessMaterial, reindexMaterial: mocks.reindexMaterial },
   studioAuthoringApi: { context: mocks.context, draftCourse: mocks.draftCourse, eventsUrl: (id: string) => `/events/${id}`, list: mocks.list, get: mocks.get, create: mocks.create, command: mocks.command, cancel: mocks.cancel },
   studioAssistantApi: { previewUrl: (id: string, version: number) => `/preview/${id}?v=${version}`, savePlan: mocks.savePlan }, h5pEditorApi: {} }));
 vi.mock('../../../hooks/useSSE', () => ({ useSSE: mocks.stream }));
-vi.mock('../../../hooks/usePubSub', () => ({ usePubSub: () => ({ publish: mocks.publish }) }));
+vi.mock('../../../hooks/usePubSub', () => ({ usePubSub: () => ({ publish: mocks.publish, showNotification: vi.fn() }) }));
 vi.mock('../../system-dialog/SystemDialogProvider', () => ({ useSystemDialog: () => ({ showConfirm: mocks.confirm }) }));
 vi.mock('../../SourceReferencePreviewModal', () => ({ default: () => <div>Source preview</div> }));
 vi.mock('../StudioPreview', () => ({ default: ({ contentId, requiresMicrophone }: { contentId: string; requiresMicrophone?: boolean }) => <div data-testid="preview" data-microphone={!!requiresMicrophone}>{contentId}</div> }));
@@ -38,6 +38,35 @@ beforeEach(() => {
   mocks.list.mockResolvedValue({ data: { sessions: [] } });
   mocks.get.mockResolvedValue({ data: { session: structuredClone(saved) } });
   mocks.command.mockResolvedValue({ data: { session: { ...saved, status: 'working', run: { id: 'run2', status: 'queued', checkpoint: 'start' } } } });
+});
+
+it('edits chapters from the current Interactive Book preview and updates to the saved version', async () => {
+  const question = { id: 'q1', index: 1, type: 'ordering', text: 'Order the steps.', learningObjectiveId: 'lo1', sourceReferences: [] };
+  const first = { id: 'book-v1', number: 1, parentId: null, restoredFromId: null, contentId: 'book-content-1',
+    title: 'Water book', summary: '', changes: [], representation: 'course-linked' as const, state: 'accepted' as const,
+    library: 'H5P.InteractiveBook 1.11', createdAt: '2026-10-14', questions: [question], chapters: [
+      { title: 'Water cycle', questionIds: ['q1'], containerType: 'column' as const, passPercentage: 50, disableBackwardsNavigation: false, randomizeQuestions: false }
+    ] };
+  const initial = { ...saved, status: 'ready' as const, currentVersionId: first.id, versions: [first] };
+  mocks.get.mockResolvedValue({ data: { session: initial } });
+  mocks.command.mockImplementationOnce(async () => {
+    const latest = { ...first, id: 'book-v2', number: 2, contentId: 'book-content-2',
+      chapters: [{ ...first.chapters[0], title: 'Ordering' }] };
+    const session = { ...initial, revision: 5, currentVersionId: latest.id, versions: [latest, first] };
+    mocks.get.mockResolvedValue({ data: { session } });
+    return { data: { session } };
+  });
+  mount('task1');
+  fireEvent.click(await screen.findByRole('button', { name: /Interactive Book preview/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Edit chapters' }));
+  const dialog = screen.getByRole('dialog', { name: 'Edit Chapters' });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'By Question Type' }));
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Save Chapters' }));
+  await waitFor(() => expect(mocks.command).toHaveBeenCalledWith('task1', 'save_chapters', expect.objectContaining({
+    revision: 4, versionId: 'book-v1', chapters: [{ ...first.chapters[0], title: 'Ordering' }]
+  })));
+  expect(await screen.findByTestId('preview')).toHaveTextContent('book-content-2');
+  expect(screen.queryByRole('dialog', { name: 'Edit Chapters' })).not.toBeInTheDocument();
 });
 
 describe('checked activity preview permission wiring', () => {
@@ -74,6 +103,20 @@ describe('checked activity preview permission wiring', () => {
 });
 
 describe('material search recovery', () => {
+  it('reprocesses the failed attachment and refreshes its status before resuming the saved task', async () => {
+    const material = { id: 'material1', name: 'Water.pdf', status: 'failed', preview: '' };
+    mocks.context.mockImplementation(async () => ({ data: { courses: [], objectives: [], materials: [material] } }));
+    mocks.reprocessMaterial.mockImplementationOnce(async () => { material.status = 'completed'; });
+    mocks.get.mockResolvedValue({ data: { session: { ...saved, status: 'needs_attention', assistant: null,
+      error: 'Processing failed.', run: { ...saved.run!, status: 'failed' } } } });
+    mount('task1');
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry processing Water.pdf' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Retry processing Water.pdf' })).not.toBeInTheDocument());
+    expect(mocks.reprocessMaterial).toHaveBeenCalledWith('material1');
+    expect(screen.getByRole('button', { name: 'Resume task' })).toBeEnabled();
+    expect(mocks.command).not.toHaveBeenCalled();
+  });
+
   const failureSession = (materialIds = ['material1', 'material3'], code = 'MATERIAL_INDEX_MISSING'): AuthoringSession => ({
     ...saved, status: 'needs_attention', error: 'Material search is unavailable.', run: { ...saved.run!, status: 'failed' }, materialIds,
     assistant: { ...saved.assistant!, status: 'failed', phase: 'generating', errorCode: 'ASSISTANT_QUESTION_BATCH_FAILED',

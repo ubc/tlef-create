@@ -534,21 +534,16 @@ const CourseView = () => {
           />
 
           <section className="course-workspace-section course-workspace-quizzes" aria-labelledby="course-quizzes-title" tabIndex={0}>
-            <div className="course-workspace-section-heading quiz-section-header">
-              <div>
-                <h3 id="course-quizzes-title">Quizzes ({course.quizzes.length})</h3>
-                <p>Select a quiz to continue creating it or preview its saved questions.</p>
-              </div>
+            <div className="course-workspace-section-heading course-quiz-heading">
+              <h3 id="course-quizzes-title">Quizzes ({course.quizzes.length})</h3>
               {course.quizzes.length > 0 && (
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={handleCreateQuiz}
-                  disabled={isCreatingQuiz}
-                >
-                  <Plus size={16} />
-                  {isCreatingQuiz ? 'Creating Quiz...' : 'Add Quiz'}
-                </button>
+                <div className="course-quiz-toolbar">
+                  <input className="input" type="search" aria-label="Find Quiz" placeholder="Find Quiz" value={quizSearch} onChange={event => setQuizSearch(event.target.value)} />
+                  <button type="button" className="btn btn-primary" onClick={handleCreateQuiz} disabled={isCreatingQuiz}>
+                    <Plus size={16} />
+                    {isCreatingQuiz ? 'Creating Quiz...' : 'Add Quiz'}
+                  </button>
+                </div>
               )}
             </div>
 
@@ -571,45 +566,30 @@ const CourseView = () => {
                   </span>
                 </button>
               </div>
+            ) : visibleQuizzes.length === 0 ? (
+              <p className="course-workspace-empty">No matching quizzes.</p>
             ) : (
-              <div className="quiz-grid">
-                <div className="course-workspace-quiz-search">
-                  <input className="input" type="search" aria-label="Find Quiz" placeholder="Find Quiz" value={quizSearch} onChange={event => setQuizSearch(event.target.value)} />
-                </div>
-                {visibleQuizzes.length === 0 && <p className="course-workspace-empty">No matching quizzes.</p>}
+              <ul className="course-quiz-list" aria-labelledby="course-quizzes-title">
                 {visibleQuizzes.map(quiz => {
                   const stage = getQuizStage(quiz);
                   const isComplete = quiz.questionCount > 0;
                   return (
-                    <button
-                      type="button"
-                      key={quiz.id}
-                      className="quiz-card"
-                      onClick={() => handleQuizClick(quiz.id, stage.tab)}
-                    >
-                      <div className="quiz-card-heading">
-                        <div className="quiz-info">
-                          <h4>{quiz.name}</h4>
-                          <p>{quiz.questionCount} question{quiz.questionCount === 1 ? '' : 's'}</p>
-                        </div>
-                        <span className={`status-badge ${isComplete ? 'status-complete' : 'status-empty'}`}>
-                          {isComplete ? 'Complete' : `Step ${stage.step} of 5`}
+                    <li key={quiz.id}>
+                      <button type="button" className="course-quiz-row" onClick={() => handleQuizClick(quiz.id, stage.tab)}>
+                        <span className="course-quiz-name" title={quiz.name}>{quiz.name}</span>
+                        <span className="course-quiz-details">
+                          <span className="course-quiz-count">{quiz.questionCount} question{quiz.questionCount === 1 ? '' : 's'}</span>
+                          <span className={`course-quiz-status${isComplete ? ' is-complete' : ''}`}>
+                            {isComplete ? 'Complete' : `Step ${stage.step} of 5`}
+                          </span>
+                          <span className="course-quiz-action">{stage.label}</span>
                         </span>
-                      </div>
-                      <div className="learning-object-progress" aria-hidden="true">
-                        {[1, 2, 3, 4, 5].map(step => (
-                          <span key={step} className={isComplete || step < stage.step ? 'is-complete' : step === stage.step ? 'is-current' : ''} />
-                        ))}
-                      </div>
-                      <div className="quiz-next-step">
-                        {!isComplete && <span>Next</span>}
-                        <strong>{stage.label}</strong>
-                        <ArrowRight size={15} />
-                      </div>
-                    </button>
+                        <ArrowRight className="course-quiz-arrow" size={16} aria-hidden="true" />
+                      </button>
+                    </li>
                   );
                 })}
-              </div>
+              </ul>
             )}
           </section>
 

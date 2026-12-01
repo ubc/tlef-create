@@ -15,6 +15,7 @@ const schema = new mongoose.Schema({
   objectiveIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'LearningObjective' }],
   canonicalObjectives: { type: Boolean, default: false },
   workflowTarget: { type: String, enum: ['objectives', 'questions'], default: 'questions' },
+  targetFormat: { type: String, enum: ['column', 'interactive-book', 'question-set'], default: 'column' },
   // Set by Build activity when question generation follows the saved plan
   // without an approval stop; only changes the progress wording.
   continueAfterPlan: { type: Boolean, default: false },

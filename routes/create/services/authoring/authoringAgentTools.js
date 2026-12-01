@@ -111,7 +111,10 @@ export function createAuthoringAgentTools({ session, userId, latestRequest = '',
         || !/^H5P\.[A-Za-z0-9]+ \d+\.\d+$/u.test(args.library) || args.library.length > 100)) inputError('Use an exact installed library ID with a native-h5p capability query.');
       const catalog = representation === 'native-h5p' ? listAuthoringNativeActivities() : listAuthoringQuestionTypes({ container, includeUnavailable: true });
       const types = args.library == null ? catalog : catalog.filter(type => type.library === args.library);
+      if (representation === 'course-question') types.sort((a, b) => Number(b.available) - Number(a.available));
       return { types: types.slice(offset, offset + limit), total: types.length,
+        availableCount: types.filter(type => type.available).length,
+        generatableCount: types.filter(type => type.mode === 'generate').length,
         nextOffset: offset + limit < types.length ? offset + limit : null,
         summary: `Checked ${Math.min(limit, Math.max(0, types.length - offset))} installed activity capabilities and their AI authoring requirements.` };
     },
@@ -132,6 +135,7 @@ export function createAuthoringAgentTools({ session, userId, latestRequest = '',
         .select('name type content processingStatus processingMetadata updatedAt checksum images imageExtraction').lean();
       if (!material) inputError('That material is not available in this conversation’s authorized context.');
       if (authoringMaterialExcluded(session, material, latestRequest)) inputError('That material is excluded by the current instructor request.');
+      if (material.processingStatus === 'failed') inputError('The material failed processing. Choose Retry processing on its attachment before using it as evidence.');
       if (!isMaterialReady(material)) inputError('That material must finish processing before it can be read.');
       const source = String(material.content || '');
       if (offset > source.length) inputError('The requested text offset is beyond the end of this material.');

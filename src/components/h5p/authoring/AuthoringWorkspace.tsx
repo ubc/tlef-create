@@ -2,11 +2,12 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent, type DragEv
 import { Link } from 'react-router-dom';
 import { ArrowUp, ArrowUpRight, BookOpen, Check, ChevronDown, Clock3, Download, FileText, History, Layers3, Loader2, MessageSquare, Plus, RefreshCw, RotateCcw, Search, SlidersHorizontal, Square, Upload, X } from 'lucide-react';
 import { ApiError, materialsApi, studioAuthoringApi, studioAssistantApi, h5pEditorApi,
-  type AuthoringMode, type AuthoringSession, type AuthoringContextCatalog, type SourceReference } from '../../../services/api';
+  type AuthoringMode, type AuthoringSession, type AuthoringContextCatalog, type Quiz, type SourceReference } from '../../../services/api';
 import { useSSE } from '../../../hooks/useSSE';
 import AuthoringContextPicker, { caretAnchor, ContextIcon, type ContextChip } from './AuthoringContextPicker';
 import PreparedQuestionPreview from './PreparedQuestionPreview';
 import OwnedImageDescriptions from '../../review/OwnedImageDescriptions';
+import ChapterEditorPanel from '../../review/ChapterEditorPanel';
 import NativeAudioNarration from './NativeAudioNarration';
 import NativeIFrameReading from './NativeIFrameReading';
 import NativeArScavengerReading from './NativeArScavengerReading';
@@ -110,6 +111,7 @@ export default function AuthoringWorkspace({ ownerId, sessionId, initialCourseId
   const [draggingFiles, setDraggingFiles] = useState(false);
   const [panel, setPanel] = useState<'preview' | 'plan' | 'questions'>('plan');
   const [viewVersion, setViewVersion] = useState('');
+  const [chapterEditor, setChapterEditor] = useState<{ versionId: string; runId?: string } | null>(null);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [materialRestoreNotice, setMaterialRestoreNotice] = useState('');
@@ -135,10 +137,11 @@ export default function AuthoringWorkspace({ ownerId, sessionId, initialCourseId
   const pending = useRef<{ command: Parameters<typeof studioAuthoringApi.command>[1]; body: Parameters<typeof studioAuthoringApi.command>[2]; id: string; preserveComposer: boolean; onAccepted?: () => void } | null>(null);
   const [uncertain, setUncertain] = useState(false);
   const { showConfirm } = useSystemDialog();
-  const { publish } = usePubSub('StudioAuthoring');
+  const { publish, showNotification } = usePubSub('StudioAuthoring');
   const pendingKey = `create-authoring-request:${ownerId}`;
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   useEffect(() => { pending.current = null; setUncertain(false); setObjectiveEdit(null); setPendingObjectiveEdit(null); setAssumptionEdit(null); }, [sessionId, ownerId]);
+  useEffect(() => { setChapterEditor(null); }, [sessionId, session?.currentVersionId]);
   const materialRestoreKey = materialRestoreScope(session);
   useEffect(() => { setMaterialRestoreNotice(''); }, [sessionId, materialRestoreKey]);
 
@@ -292,6 +295,15 @@ export default function AuthoringWorkspace({ ownerId, sessionId, initialCourseId
       }
     });
   };
+  const retryMaterialProcessing = (id: string) => {
+    void act('retry-material-processing', async () => {
+      try {
+        await materialsApi.reprocessMaterial(id);
+      } finally {
+        if (alive.current) setPoll(value => value + 1);
+      }
+    });
+  };
   const command = (kind: Parameters<typeof studioAuthoringApi.command>[1], extra: Omit<Parameters<typeof studioAuthoringApi.command>[2], 'requestId' | 'revision'> = {}, preserveComposer = false, onAccepted?: () => void) => {
     if (!session) return;
     void act(kind, async () => {
@@ -436,6 +448,24 @@ export default function AuthoringWorkspace({ ownerId, sessionId, initialCourseId
     if (result.data?.session) setPlanDraft(result.data.session);
     receive(extract(await studioAuthoringApi.get(session.id)));
   };
+  const saveStudioChapters = async (chapters: NonNullable<Quiz['chapters']>) => {
+    const target = current.current.session;
+    const route = current.current.sessionId;
+    if (!target || !chapterEditor || target.currentVersionId !== chapterEditor.versionId || running(target)) {
+      throw new Error('Reload the current Interactive Book before saving.');
+    }
+    const valid = () => alive.current && current.current.sessionId === route;
+    try {
+      const next = extract(await studioAuthoringApi.command(target.id, 'save_chapters', {
+        requestId: crypto.randomUUID(), revision: target.revision, versionId: chapterEditor.versionId, chapters
+      }));
+      if (!valid()) return;
+      setChapterEditor(draft => draft ? { ...draft, runId: next.run?.id } : draft);
+      receive(next);
+    } finally {
+      if (valid()) setPoll(value => value + 1);
+    }
+  };
   const blockUnsavedBriefNavigation = () => {
     const dirty = objectiveEdit?.items.some(item => objectiveEdit.originalItems.find(original => original.id === item.id)?.text.trim() !== item.text.trim())
       || assumptionEdit?.items.some(item => assumptionEdit.originalItems.find(original => original.key === item.key)?.value.trim() !== item.value.trim());
@@ -479,6 +509,9 @@ export default function AuthoringWorkspace({ ownerId, sessionId, initialCourseId
   const currentVersion = session?.versions.find(v => v.id === session.currentVersionId);
   const candidate = session?.versions.find(v => v.id === session.candidateVersionId);
   const viewed = session?.versions.find(v => v.id === viewVersion) || candidate || currentVersion;
+  const chapterVersion = chapterEditor && session?.versions.find(version => version.id === chapterEditor.versionId);
+  const chapterRun = chapterEditor?.runId && session?.run?.id === chapterEditor.runId ? session.run : null;
+  const canEditChapters = !!session?.quizId && !!viewed?.chapters?.length && viewed.id === currentVersion?.id && !candidate;
   const visiblePlan = viewed ? viewed.teachingPlan : planDraft;
   const visiblePlanTotal = visiblePlan?.plan.reduce((sum, row) => sum + row.count, 0) || 0;
   const visibleQuestions = viewed?.questions || session?.assistant?.generation?.questions || [];
@@ -487,7 +520,9 @@ export default function AuthoringWorkspace({ ownerId, sessionId, initialCourseId
   const nativePlan = session?.nativePlan;
   const teachingBrief = candidate?.teachingBrief || currentVersion?.teachingBrief || session?.teachingBrief || session?.assistant?.teachingBrief;
   const briefObjectives = session ? editableObjectives(session) : [];
-  const previewLabel = viewed?.representation === 'native-fork' || nativePlan ? 'Activity preview' : 'Question set preview';
+  const bookPreview = viewed ? viewed.library?.startsWith('H5P.InteractiveBook ') : session?.assistant?.targetFormat === 'interactive-book';
+  const previewLabel = viewed?.representation === 'native-fork' || nativePlan ? 'Activity preview'
+    : bookPreview ? 'Interactive Book preview' : 'Question set preview';
   const failedBatch = !session?.currentVersionId && session?.assistant?.status === 'failed'
     && session.assistant.phase === 'generating' && session.assistant.errorCode === 'ASSISTANT_QUESTION_BATCH_FAILED';
   const canRestoreMaterialSearch = !!session?.materialIds.length
@@ -495,6 +530,8 @@ export default function AuthoringWorkspace({ ownerId, sessionId, initialCourseId
   const briefEditing = !!objectiveEdit || !!assumptionEdit || !!pendingObjectiveEdit;
   const editablePlan = !viewed && (session?.status === 'awaiting_approval' || failedBatch) && !active && !busy && !briefEditing;
   const questionRows = session?.assistant?.plan.flatMap(row => Array.from({ length: row.count }, () => row)) || [];
+  const planLayout = planDraft?.targetFormat === 'interactive-book' ? 'Interactive Book'
+    : planDraft?.targetFormat === 'question-set' ? 'Question Set' : 'Column';
   const total = planDraft?.plan.reduce((sum, row) => sum + row.count, 0) || 0;
   const validPlan = !!planDraft?.plan.length && total > 0 && total <= 20 && planDraft.plan.every(row => Number.isInteger(row.count) && row.count > 0) && planDraft.objectives.every(lo => lo.text.trim()) && planDraft.plan.every(row => row.instructions.trim());
   const visibleTasks = recent.filter(task => `${task.title} ${labels[task.status]}`.toLowerCase().includes(historyQuery.trim().toLowerCase()));
@@ -558,7 +595,7 @@ export default function AuthoringWorkspace({ ownerId, sessionId, initialCourseId
             onCancelEdit={() => { setObjectiveEdit(null); setAssumptionEdit(null); }} />}
           {pendingObjectiveEdit && <p role="status">Stopping the task before opening learning objective edits…</p>}
           {session && <AuthoringProgress session={session} connected={connectionStatus === 'connected'} />}
-          {session?.status === 'awaiting_approval' && !active && <div className="authoring-decision"><div><span className="authoring-decision-icon"><Check size={18} /></span><strong>Your teaching plan is ready</strong></div><p>{nativePlan ? `${nativePlan.title} · Independent Studio activity` : `${planDraft?.objectives.length || 0} learning objectives · ${total} questions · H5P Column`}</p><p>Open the teaching plan to review the proposal, or ask for changes here.</p><button className="btn btn-primary" disabled={!!busy || uncertain || planDirty || briefEditing || contextDirty.current || (!nativePlan && !validPlan)} onClick={() => command('approve', { planRevision: nativePlan?.revision ?? session.assistant?.revision })}>Accept plan & generate <ArrowUpRight size={15} /></button><button className="authoring-quiet" onClick={() => { setPanel('plan'); setPreviewOpen(true); }}>Review plan</button>{planDirty && <small>Save your plan edits before generating.</small>}</div>}
+          {session?.status === 'awaiting_approval' && !active && <div className="authoring-decision"><div><span className="authoring-decision-icon"><Check size={18} /></span><strong>Your teaching plan is ready</strong></div><p>{nativePlan ? `${nativePlan.title} · Independent Studio activity` : `${planDraft?.objectives.length || 0} learning objectives · ${total} questions · H5P ${planLayout}`}</p><p>Open the teaching plan to review the proposal, or ask for changes here.</p><button className="btn btn-primary" disabled={!!busy || uncertain || planDirty || briefEditing || contextDirty.current || (!nativePlan && !validPlan)} onClick={() => command('approve', { planRevision: nativePlan?.revision ?? session.assistant?.revision })}>Accept plan & generate <ArrowUpRight size={15} /></button><button className="authoring-quiet" onClick={() => { setPanel('plan'); setPreviewOpen(true); }}>Review plan</button>{planDirty && <small>Save your plan edits before generating.</small>}</div>}
           {session?.status === 'awaiting_approval' && !active && !nativePlan && <details className="authoring-preferences"><summary>Refine teaching requirements</summary><p>Who are the learners, and what should this activity do? Leave a field unchanged to keep the proposed plan.</p><label>Learner level<select aria-label="Learner level" value={audience} onChange={e => setAudience(e.target.value)}><option value="">Keep proposed audience</option><option value="introductory university students">Introductory</option><option value="intermediate university students">Intermediate</option><option value="advanced university students">Advanced</option></select></label><label>Teaching purpose<select aria-label="Teaching purpose" value={teachingGoal} onChange={e => setTeachingGoal(e.target.value)}><option value="">Keep proposed purpose</option><option value="low-stakes practice with explanatory feedback">Practice and feedback</option><option value="a pre-class readiness check">Prepare for class</option><option value="application and problem-solving practice">Apply concepts</option></select></label><label>Question difficulty<select aria-label="Question difficulty" value={difficulty} onChange={e => setDifficulty(e.target.value)}><option value="">Keep proposed difficulty</option><option value="easy">Easy</option><option value="moderate">Moderate</option><option value="hard">Hard</option></select></label><button className="btn btn-outline" disabled={!!busy || uncertain || planDirty || briefEditing || !(audience || teachingGoal || difficulty)} onClick={() => command('message', { text: ['Revise the proposed teaching plan. Keep its topics and question counts.', audience && `Audience: ${audience}.`, teachingGoal && `Purpose: ${teachingGoal}.`, difficulty && `Difficulty: ${difficulty}.`].filter(Boolean).join(' ') })}>Update proposal</button><p>Review and approve the updated plan before generation.</p></details>}
           {candidate && <div className="authoring-decision"><strong>{currentVersion ? 'A revision to review' : 'An activity to review'}</strong><ul>{candidate.changes.map((change, i) => <li key={i}>{change}</li>)}</ul><div className="authoring-decision-actions"><button className="btn btn-primary" disabled={!!busy || active || uncertain || briefEditing} onClick={() => command('accept', { versionId: candidate.id })}>Accept changes</button><button className="btn btn-outline" disabled={!!busy || active || uncertain || briefEditing} onClick={() => command('reject', { versionId: candidate.id })}>{currentVersion ? 'Keep current' : 'Discard proposal'}</button></div></div>}
           {(error || session?.error || refreshError) && <div className="authoring-error" role="alert"><p>{error || session?.error || refreshError}</p><button className="authoring-quiet" onClick={() => { setError(''); setRefreshError(''); setPoll(n => n + 1); }}><RefreshCw size={14} /> Check status</button>{uncertain && pending.current && <button className="authoring-quiet" disabled={!!busy} onClick={() => command(pending.current!.command)}>Retry same request</button>}{session && !active && ['needs_attention', 'cancelled'].includes(session.status) && <button className="authoring-quiet" disabled={!!busy || uncertain || briefEditing} onClick={() => command('retry')}>Resume task</button>}</div>}
@@ -573,14 +610,14 @@ export default function AuthoringWorkspace({ ownerId, sessionId, initialCourseId
           <label className="authoring-composer-stage"><span>Conversation stage</span><select aria-label="Conversation stage" value={mode} disabled={!!busy || uncertain || !!candidate} onChange={event => { setMode(event.target.value as AuthoringMode); modeDirty.current = !!session && event.target.value !== (session.mode || 'build'); }}><option value="explore">Explore teaching idea</option><option value="build">Build activity</option></select></label>
           {modeDirty.current && <small className="authoring-muted">The stage changes when your next message is processed.</small>}
           {(showTools || mention) && <AuthoringContextPicker courseId={courseId} selected={chips} mention={mention || undefined} query={mention?.query} onClose={closePicker} onCourse={chooseCourse} onSelect={(kind, id) => { contextDirty.current = true; if (kind === 'material') setSelected(ids => [...new Set([...ids, id])]); else setObjectiveIds(ids => [...new Set([...ids, id])]); finishMention(); }} onUpload={() => { closePicker(); finishMention(); file.current?.click(); }} />}
-          {!!chips.length && <div className="authoring-context-chips" aria-label="Attached context">{chips.map(chip => <div className="authoring-context-chip" key={`${chip.kind}:${chip.id}`}><button type="button" onClick={() => setContextPreview(chip)} title={`Preview ${chip.name}`}><ContextIcon kind={chip.kind} /><span>{chip.name}</span>{chip.status && chip.status !== 'completed' && <small>{chip.status}</small>}</button><button type="button" aria-label={`Remove context ${chip.name}`} disabled={active || !!busy} onClick={() => { contextDirty.current = true; if (chip.kind === 'course') setContextCourse(false); else if (chip.kind === 'material') setSelected(ids => ids.filter(id => id !== chip.id)); else setObjectiveIds(ids => ids.filter(id => id !== chip.id)); }}><X size={13} /></button></div>)}</div>}
+          {!!chips.length && <div className="authoring-context-chips" aria-label="Attached context">{chips.map(chip => <div className="authoring-context-chip" key={`${chip.kind}:${chip.id}`}><button type="button" onClick={() => setContextPreview(chip)} title={`Preview ${chip.name}`}><ContextIcon kind={chip.kind} /><span>{chip.name}</span>{chip.status && chip.status !== 'completed' && <small>{chip.status === 'failed' ? 'Processing failed' : chip.status}</small>}</button>{chip.kind === 'material' && chip.status === 'failed' && <button type="button" className="authoring-quiet" aria-label={`Retry processing ${chip.name}`} disabled={active || !!busy} onClick={() => retryMaterialProcessing(chip.id)}>Retry processing</button>}<button type="button" aria-label={`Remove context ${chip.name}`} disabled={active || !!busy} onClick={() => { contextDirty.current = true; if (chip.kind === 'course') setContextCourse(false); else if (chip.kind === 'material') setSelected(ids => ids.filter(id => id !== chip.id)); else setObjectiveIds(ids => ids.filter(id => id !== chip.id)); }}><X size={13} /></button></div>)}</div>}
           {contextDirty.current && session && <small className="authoring-muted">New context is ready. Send a message to update the proposal before approving.</small>}
           <textarea ref={composer} aria-label="Message Studio AI" value={text} onChange={e => { setText(e.target.value); detectMention(e.currentTarget); }} onClick={e => detectMention(e.currentTarget)} placeholder="Describe an idea, ask a question, or type @ to add context…" maxLength={4000} rows={2} disabled={!!busy || uncertain} onKeyDown={e => { if (e.key === 'Escape') { closePicker(); return; } if ((showTools || mention) && e.key === 'ArrowDown') { e.preventDefault(); (e.currentTarget.form?.querySelector('[role="option"]:not(:disabled)') as HTMLButtonElement | null)?.focus(); return; } if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (mention) (e.currentTarget.form?.querySelector('[role="option"]:not(:disabled)') as HTMLButtonElement | null)?.click(); else e.currentTarget.form?.requestSubmit(); } }} />
           <div className="authoring-composer-footer"><div className="authoring-composer-tools"><button className={`authoring-tool-trigger ${showTools ? 'selected' : ''}`} type="button" aria-label="Add tools and materials" aria-expanded={showTools || !!mention} aria-haspopup="dialog" disabled={active || !!busy} onClick={() => { setMention(null); setShowTools(value => !value); }}><Plus size={19} /></button><span>{active ? 'Task running' : session ? 'Progress saved' : 'Ideas welcome · context optional'}</span></div><div className="authoring-decision-actions">{active && <button type="button" className="authoring-send stop" aria-label="Stop task" title="Stop the current task and cancel queued messages" disabled={!!busy} onClick={() => void act('cancel', async () => { receive(extract(await studioAuthoringApi.cancel(session!.id, session!.revision))); setPoll(v => v + 1); })}><Square size={15} fill="currentColor" /></button>}<button className={active ? 'btn btn-primary' : 'authoring-send'} type="submit" aria-label={session ? active ? 'Queue message' : 'Send message' : mode === 'explore' ? 'Start teaching discussion' : 'Start learning activity'} disabled={!!busy || loading || uncertain || briefEditing || !!pendingFiles.length || (!active && !!candidate) || (session ? !text.trim() && !contextDirty.current && !modeDirty.current : !text.trim() && !chips.length)}>{busy ? <Loader2 size={18} className="spin" /> : <ArrowUp size={20} />}{active && 'Queue message'}</button></div></div>
         </form>
         <p className="authoring-composer-note">{active ? 'Messages wait until the current task finishes or reaches a review step. The current generation keeps its approved requirements. Stop task also cancels queued messages.' : !session ? mode === 'explore' ? 'Explore teaching choices first. Switch to Build activity when you’re ready for a teaching plan.' : 'Describe what you need and CREATE builds the complete activity. Say “plan first” to review the plan before generating.' : 'Enter to send · Shift + Enter for a new line · @ to reference context'}</p>
       </div>
-      {session && previewOpen && <aside className="authoring-artifact" aria-label="Activity workspace"><div className="authoring-artifact-header"><div><Layers3 size={17} /><strong>{previewLabel}</strong>{viewed && <span className="authoring-version-badge">v{viewed.number}{viewed.state === 'candidate' ? ' · proposed' : ''}</span>}</div><button className="authoring-icon" ref={closePreview} aria-label="Close preview" onClick={() => { setPreviewOpen(false); composer.current?.focus({ preventScroll: true }); }}><X size={16} /></button><button className="authoring-icon" aria-label="Refresh activity" onClick={() => setPoll(v => v + 1)}><RefreshCw size={15} /></button></div>
+      {session && previewOpen && <aside className="authoring-artifact" aria-label="Activity workspace"><div className="authoring-artifact-header"><div><Layers3 size={17} /><strong>{previewLabel}</strong>{viewed && <span className="authoring-version-badge">v{viewed.number}{viewed.state === 'candidate' ? ' · proposed' : ''}</span>}</div>{canEditChapters && <button type="button" className="authoring-quiet authoring-edit-chapters" disabled={active || !!busy || uncertain} onClick={() => setChapterEditor({ versionId: viewed!.id })}>Edit chapters</button>}<button className="authoring-icon" ref={closePreview} aria-label="Close preview" onClick={() => { setPreviewOpen(false); composer.current?.focus({ preventScroll: true }); }}><X size={16} /></button><button className="authoring-icon" aria-label="Refresh activity" onClick={() => setPoll(v => v + 1)}><RefreshCw size={15} /></button></div>
         <div className="authoring-tabs" role="tablist" aria-label="Activity views">{(['preview', 'plan', 'questions'] as const).map(tab => <button key={tab} role="tab" aria-selected={panel === tab} aria-controls={`authoring-${tab}`} onClick={() => setPanel(tab)}>{tab === 'preview' ? 'Preview' : tab === 'plan' ? 'Teaching plan' : 'Questions & sources'}</button>)}</div>
         <div className="authoring-artifact-content" role="tabpanel" id={`authoring-${panel}`}>
           {viewed?.representation === 'native-fork' && viewed.library === 'H5P.Audio 1.5'
@@ -597,6 +634,17 @@ export default function AuthoringWorkspace({ ownerId, sessionId, initialCourseId
         <footer className="authoring-artifact-footer">{viewed ? <><details className="authoring-versions"><summary><History size={14} /> Version history <ChevronDown size={13} /></summary><div>{session.versions.filter(v => v.state === 'accepted').map(v => <article key={v.id}><button onClick={() => { setViewVersion(v.id); setPanel('preview'); }}><strong>v{v.number}{v.id === session.currentVersionId ? ' · Current' : ''}</strong><span>{v.summary}</span></button>{v.id !== session.currentVersionId && <button className="authoring-icon" aria-label={`Restore version ${v.number}`} disabled={active || !!busy || uncertain || briefEditing || !!candidate} onClick={() => void showConfirm({ title: `Restore version ${v.number}?`, description: 'This creates a new version from the saved content. Your history is kept. Linked course versions also restore their questions and plan; external downloads and deployments are unchanged.', confirmLabel: 'Restore version', cancelLabel: 'Keep current' }).then(ok => { if (ok) command('restore', { versionId: v.id }); })}><RotateCcw size={15} /></button>}</article>)}</div></details><div className="authoring-export-actions"><button className="authoring-quiet" disabled={!!busy || active || viewed.state !== 'accepted'} onClick={() => { void leaveWorkspace(() => callbacks.current.onOpenActivity(viewed.contentId, false)); }}><SlidersHorizontal size={14} /> Advanced editor</button><button className="btn btn-primary" disabled={!!busy} onClick={() => void act('download', async () => { const blob = await h5pEditorApi.downloadContent(viewed.contentId); downloadBlob(blob, `${viewed.title.replace(/[^\p{L}\p{N} _-]/gu, '').slice(0, 100) || 'activity'}-v${viewed.number}.h5p`); })}><Download size={14} /> Download H5P</button></div></> : <span className="authoring-muted"><Clock3 size={14} /> Your activity and versions are saved here</span>}{session.quizId && <Link className="authoring-course-link" to={`/course/${session.courseId}/quiz/${session.quizId}?tab=review`}>Open course workspace <ArrowUpRight size={12} /></Link>}</footer>
       </aside>}
     </div>
+    {chapterVersion && session?.quizId && <ChapterEditorPanel key={chapterVersion.id} quizId={session.quizId}
+      questions={chapterVersion.questions.map(question => ({ _id: question.id, type: question.type,
+        questionText: question.text, learningObjective: question.learningObjectiveId }))}
+      learningObjectives={(chapterVersion.teachingPlan?.objectives || []).map((objective, index) => ({
+        _id: objective.id, text: objective.text, order: objective.order ?? index,
+        generationMetadata: { title: objective.title }
+      }))}
+      initialChapters={chapterVersion.chapters || []} onClose={() => setChapterEditor(null)}
+      saveChapters={saveStudioChapters} savingChapters={!!chapterRun && active}
+      chapterSaveError={chapterRun && ['failed', 'interrupted', 'cancelled'].includes(chapterRun.status) ? chapterRun.error : undefined}
+      showNotification={(type, title, message) => showNotification(type === 'info' ? 'info' : 'error', title, message)} />}
     {contextPreview && <div className="authoring-context-backdrop" onClick={() => setContextPreview(null)}><section className="authoring-context-preview" role="dialog" aria-modal="true" aria-label="Context preview" onClick={e => e.stopPropagation()} onKeyDown={e => { if (e.key === 'Escape') setContextPreview(null); }}><header><ContextIcon kind={contextPreview.kind} /><strong>{contextPreview.name}</strong><button autoFocus className="authoring-icon" aria-label="Close context preview" onClick={() => setContextPreview(null)}><X size={18} /></button></header><p>{contextPreview.preview || 'This context is attached. Its content will be read when you send your message.'}</p>{contextPreview.kind === 'material' && <button className="authoring-quiet" onClick={() => { setReference({ materialId: contextPreview.id, materialName: contextPreview.name }); setContextPreview(null); }}>Open source document <ArrowUpRight size={14} /></button>}</section></div>}
     {reference && <SourceReferencePreviewModal reference={reference} onClose={() => setReference(null)} />}
   </section>;

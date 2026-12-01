@@ -12,8 +12,9 @@ import { buildNativeH5PDocument } from '../h5pExportService.js';
 import { buildH5PSourceFingerprint, saveNativeH5PDocumentAndRecord } from '../h5pEditorService.js';
 import { collectTemplateMedia, studioMediaPaths } from '../h5pStudioSemantics.js';
 import { getStudioCatalog, libraryProblems } from '../h5pStudioCatalog.js';
-import { withQuestionMutation } from '../questionPublication.js';
+import { freeQuestionMutation, withQuestionMutation } from '../questionPublication.js';
 import { digest, fail, stableId } from './authoringContracts.js';
+import { studioQuestionContainer } from './authoringActivityCapabilities.js';
 import { validateNativeSourceContract } from './nativeActivityAuthoring.js';
 import { validateAuthoringSourceContract } from './authoringSourceContract.js';
 import { mapH5PMediaPaths } from '../../utils/h5pMediaReferences.js';
@@ -208,7 +209,7 @@ export async function createVersion({ session, run, snapshot, document, title, s
     // Preserve the source revision supplied by the course reader. Native forks
     // inherit provenance; publishing a linked version refreshes it afterward.
     const sourceRevision = sourceFingerprint || parentContent?.sourceFingerprint;
-    let native = document || await buildNativeH5PDocument(snapshot, { containerMode: 'column',
+    let native = document || await buildNativeH5PDocument(snapshot, { containerMode: studioQuestionContainer(snapshot?.settings?.targetFormat),
       mediaOwner: String(session.owner), mediaQuizId: String(session.quizId) });
     if (generatedMaterialImage) native = await materializeMaterialImageForVersion({ document: native, session, contract: nativeSourceContract, fresh });
     if (generatedAudio) native = await materializeAudioNarrationForVersion({ document: native, session, contract: nativeSourceContract, fresh });
@@ -245,6 +246,7 @@ export async function createVersion({ session, run, snapshot, document, title, s
     content = saved.record;
     finalizeContentOwnership(saved.result.id);
   }
+  if (!versionLibrary) versionLibrary = (await readNative(content.lumiContentId, session.owner)).library;
   await fresh();
   if (generatedMaterialImage) {
     const actual = await assertSavedMaterialImageNative({ session, contract: nativeSourceContract, contentId: content.lumiContentId, assertActive });
@@ -286,7 +288,7 @@ const cleanRecord = value => {
 
 // Stage immutable records, then publish all IDs/settings in one Quiz manifest
 // update. Old records remain available to snapshots and in-flight readers.
-export async function publishCourseVersion(session, version, assertActive) {
+export async function publishCourseVersion(session, version, assertActive, { chaptersOnly = false } = {}) {
   const marker = String(version._id);
   let current = await Quiz.findOne({ _id: session.quizId, createdBy: session.owner }).populate('questions').populate('learningObjectives');
   if (!current) fail('The linked Learning Object is no longer available.', 404);
@@ -297,6 +299,21 @@ export async function publishCourseVersion(session, version, assertActive) {
   }
   const snapshot = version.snapshot;
   if (!snapshot) fail('This version has no course snapshot.');
+  if (chaptersOnly) {
+    if (courseFingerprint({ ...snapshot, chapters: plain(current.chapters) }) !== courseFingerprint(current)) {
+      fail('The questions or learning objectives changed before the chapters could be saved. Refresh the workspace.');
+    }
+    await assertActive();
+    // This edit only touches the Quiz manifest. Compare-and-swap without
+    // resetting question review or reissuing the underlying question IDs.
+    const updated = await Quiz.findOneAndUpdate({
+      _id: session.quizId, createdBy: session.owner, __v: current.__v, updatedAt: current.updatedAt,
+      ...freeQuestionMutation(new Date())
+    }, { $set: { chapters: snapshot.chapters, authoringCommitId: marker }, $inc: { __v: 1 } }, { new: true, runValidators: true });
+    if (!updated) fail('The course changed before the chapters could be saved.');
+    const published = { ...snapshot, chapters: plain(updated.chapters) };
+    return { fingerprint: courseFingerprint(published), h5pFingerprint: buildH5PSourceFingerprint(published) };
+  }
   const objectiveIds = new Map((snapshot.learningObjectives || []).map((item, index) =>
     [String(item._id), new mongoose.Types.ObjectId(stableId(`${marker}:lo:${index}`))]));
   const questionIds = new Map((snapshot.questions || []).map((item, index) =>
@@ -406,7 +423,7 @@ export async function acceptVersion(session, version, run, assertActive) {
   let fingerprint = session.publishedFingerprint;
   let selectedObjectiveIds = (session.objectiveIds || []).map(String);
   if (version.representation === 'course-linked' && (session.currentVersionId || version.authoringSourceContract)) {
-    const published = await publishCourseVersion(session, version, assertActive);
+    const published = await publishCourseVersion(session, version, assertActive, { chaptersOnly: run.kind === 'save_chapters' });
     fingerprint = published.fingerprint;
     const mapping = published.publicationObjectiveMapping;
     if (mapping) {

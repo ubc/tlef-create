@@ -67,3 +67,14 @@ export const authoringActivityCapabilities = createAuthoringActivityCapabilities
 export const listAuthoringQuestionTypes = options => authoringActivityCapabilities.listQuestionTypes(options);
 export const listAuthoringNativeActivities = options => authoringActivityCapabilities.listNativeActivities(options);
 export const resolveAuthoringActivity = options => authoringActivityCapabilities.resolve(options);
+
+export const studioQuestionContainers = ['column', 'interactive-book', 'question-set'];
+
+export function studioQuestionContainer(value) {
+  return studioQuestionContainers.includes(value) ? value : 'column';
+}
+
+export function studioQuestionLayoutOptions() {
+  return Object.fromEntries(studioQuestionContainers.map(container => [container,
+    listAuthoringQuestionTypes({ container }).filter(type => type.mode === 'generate').map(type => type.questionType)]));
+}

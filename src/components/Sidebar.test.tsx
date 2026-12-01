@@ -122,7 +122,7 @@ describe('Sidebar Redux quiz synchronization', () => {
       </Provider>
     );
 
-    expect(await screen.findByText('Quiz 1')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Quiz 1, 1 question' })).toBeInTheDocument();
 
     const args = { name: 'Quiz 2', folderId: 'course-1' };
     store.dispatch(createQuiz.pending('request-1', args));

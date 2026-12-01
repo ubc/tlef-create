@@ -1,5 +1,6 @@
 import { updateTeachingRequirements, teachingRequirementsPrompt, reconcileQuestionCount } from './authoring/teachingRequirements.js';
 import { authoringOperation } from './authoring/authoringOperations.js';
+import { studioQuestionContainer } from './authoring/authoringActivityCapabilities.js';
 import { AuthoringSession } from '../models/StudioAuthoring.js';
 import crypto from 'node:crypto';
 import { resolveAuthoringContext } from './authoring/authoringContext.js';
@@ -47,9 +48,9 @@ const sourceChanged = () => fail('The course materials or learning object change
 const loadQuiz = (id, owner) => Quiz.findOne({ _id: id, createdBy: owner }).populate('learningObjectives').populate('questions');
 const quizFingerprint = quiz => digest({ content: buildH5PSourceFingerprint(quiz), materials: quiz.materials.map(material => String(material._id || material)), settings: quiz.settings });
 const settingsSignature = settings => digest(Object.entries(settings?.toObject?.() || settings || {}).sort(([a], [b]) => a.localeCompare(b)));
-function assertColumnCompatibleQuiz(quiz) {
-  if ((quiz.questions || []).some(question => !getH5PTypeAdapter(question?.type)?.containers?.includes('column'))) {
-    fail('This learning object contains questions that cannot be combined in a Column package. Choose a compatible learning object or create a new one. Existing questions and settings are unchanged.',
+function assertCompatibleQuiz(quiz, targetFormat) {
+  if ((quiz.questions || []).some(question => !getH5PTypeAdapter(question?.type)?.containers?.includes(targetFormat))) {
+    fail('This learning object contains questions incompatible with the requested layout. Choose a compatible learning object or create a new one.',
       400, 'ASSISTANT_CONTAINER_INCOMPATIBLE');
   }
 }
@@ -69,6 +70,7 @@ export function serializeAssistantSession(session) {
     id: String(session._id), requestId: session.requestId, courseId: String(session.courseId),
     quizId: String(session.quizId), quizName: session.quizName, materialIds: session.materialIds.map(String),
     teachingRequirements: session.teachingRequirements, teachingBrief: session.teachingBrief || null,
+    targetFormat: session.targetFormat,
     workflowTarget: session.workflowTarget || 'questions', instructions: session.instructions, promptBased: session.promptBased === true, revision: session.revision, status: session.status, phase: session.phase,
     objectives: session.objectives, plan: session.plan, outputs: session.outputs, events: session.events,
     error: session.error, errorCode: session.errorCode, currentJobId: session.currentJobId,
@@ -108,7 +110,7 @@ async function ensureQuiz(session) {
     quiz = await loadQuiz(session.quizId, session.owner);
   }
   if (!quiz || String(quiz.folder) !== String(session.courseId)) fail('Learning object not found in this course.', 404, 'NOT_FOUND');
-  assertColumnCompatibleQuiz(quiz);
+  assertCompatibleQuiz(quiz, session.targetFormat);
   await Folder.updateOne({ _id: session.courseId, instructor: session.owner }, { $addToSet: { quizzes: session.quizId }, $set: { 'stats.lastActivity': new Date() } });
   await Folder.updateOne({ _id: session.courseId, instructor: session.owner }, { $set: {
     'stats.totalQuizzes': await Quiz.countDocuments({ folder: session.courseId, createdBy: session.owner })
@@ -132,10 +134,10 @@ async function ensureQuiz(session) {
 // Existing objectives referenced by questions retain their identity and text.
 async function saveBlueprint(session, proposed, expectedFingerprint, assertActive = async () => {}, { objectivesOnly = false, objectiveEditReceipt } = {}) {
   const normalized = objectivesOnly ? { objectives: validateAssistantObjectives(proposed.objectives, session.sources), plan: [] }
-    : validateAssistantApproval(proposed, undefined, session.sources);
+    : validateAssistantApproval(proposed, undefined, session.sources, session.targetFormat);
   const original = await loadQuiz(session.quizId, session.owner);
   if (!original || (expectedFingerprint && quizFingerprint(original) !== expectedFingerprint)) sourceChanged();
-  assertColumnCompatibleQuiz(original);
+  assertCompatibleQuiz(original, session.targetFormat);
   const existing = new Map(original.learningObjectives.map(objective => [String(objective._id), objective]));
   const referenced = new Set(original.questions.map(question => String(question.learningObjective || '')));
   for (const id of referenced) {
@@ -174,8 +176,8 @@ async function saveBlueprint(session, proposed, expectedFingerprint, assertActiv
         learningObjectives: objectives.map(objective => new mongoose.Types.ObjectId(objective.id)),
         ...(objectiveEditReceipt ? { objectiveEditReceipt: { ...objectiveEditReceipt, objectives, plan,
           contentFingerprint: buildH5PSourceFingerprint({ ...original.toObject(), learningObjectives: objectives.map(objective => ({ _id: objective.id, text: objective.text, order: objectives.indexOf(objective) })) }),
-          settingsSignature: settingsSignature({ ...original.settings.toObject(), planMode: 'ai-auto', deliveryTarget: 'h5p-package', targetFormat: 'column', planItems: [] }) } } : {}),
-        'settings.planMode': 'ai-auto', 'settings.deliveryTarget': 'h5p-package', 'settings.targetFormat': 'column',
+          settingsSignature: settingsSignature({ ...original.settings.toObject(), planMode: 'ai-auto', deliveryTarget: 'h5p-package', targetFormat: session.targetFormat, planItems: [] }) } } : {}),
+        'settings.planMode': 'ai-auto', 'settings.deliveryTarget': 'h5p-package', 'settings.targetFormat': session.targetFormat,
         'settings.planItems': plan.map(row => ({ type: row.questionType, learningObjective: row.objectiveIds[0], count: row.count,
           customPrompt: row.instructions || '', difficulty: row.difficulty || 'moderate', pedagogicalIntent: 'support',
           ...(row.questionTasks ? { questionTasks: row.questionTasks } : {}),
@@ -243,7 +245,8 @@ async function planSession(session, assertActive) {
   const proposed = await authoringOperation('propose_plan', 'Plan distinct question tasks', () => proposeAssistantPlan({ instructions: `${session.instructions}\n${teachingRequirementsPrompt(session.teachingRequirements)}`, objectives,
     context: context.context, sources: session.sources, teachingBrief, userId: String(session.owner), onTeachingBrief: async value => {
       await assertActive(); session = await patchActive(session, { teachingBrief: value }, event('teaching-overview', 'Updated the teaching overview from the selected material evidence.'));
-    }, targetQuestionCount: session.teachingRequirements?.fields?.questionCount?.value,
+    }, targetFormat: session.targetFormat, targetQuestionCount: session.teachingRequirements?.fields?.questionCount?.value,
+    targetQuestionTypeCount: session.teachingRequirements?.fields?.questionTypeCount?.value,
     onCountMismatch: async mismatch => {
       await Session.updateOne({ _id: session._id, owner: session.owner, currentJobId: session.currentJobId },
         { $set: { planningProposal: { attempt: mismatch.attempt, targetCount: mismatch.targetCount, actualCount: mismatch.actualCount, plan: mismatch.plan } } });
@@ -290,6 +293,7 @@ async function generateSession(session, user, assertActive) {
   await assertSources(session); await assertActive();
   await patchActive(session, {}, event('generating', `${session.promptBased ? 'Generating questions from your teaching brief' : 'Retrieving evidence and generating questions'}, then checking feedback. A rejected draft gets one automatic rework; checked questions remain usable even if another item fails.`));
   const result = await runAssistantGeneration({ user, quizId: String(session.quizId), requestId: session.questionJobRequestId, promptBased: session.promptBased === true,
+    targetFormat: session.targetFormat,
     retryFromRequestId: session.questionJobRetryFromRequestId,
     materialIds: session.materialIds.map(String), trustedSources: session.sources || [],
     assertQuizSnapshot: quiz => { if (quizFingerprint(quiz) !== session.quizFingerprint) sourceChanged(); },
@@ -404,7 +408,9 @@ export async function createAssistantSession(user, body, internal = {}) {
   }
   await resolveAuthoringContext(owner, { courseId: body.courseId, materialIds: body.materialIds, objectiveIds: body.objectiveIds || [] });
   const workflowTarget = internal.workflowTarget === 'objectives' ? 'objectives' : 'questions';
-  const requestHash = digest({ ...(workflowTarget === 'objectives' ? { workflowTarget } : {}), ...(body.promptBased ? { promptBased: true } : {}), ...((body.objectiveIds || []).length ? { objectiveIds: [...body.objectiveIds].sort() } : {}), courseId: body.courseId, quizId: body.quizId || null, materialIds: [...body.materialIds].sort(), instructions: body.instructions.trim() });
+  const teachingRequirements = internal.teachingRequirements || updateTeachingRequirements(null, body.instructions, body.requestId);
+  const targetFormat = studioQuestionContainer(teachingRequirements.fields?.container?.value);
+  const requestHash = digest({ ...(workflowTarget === 'objectives' ? { workflowTarget } : {}), ...(targetFormat !== 'column' ? { targetFormat } : {}), ...(body.promptBased ? { promptBased: true } : {}), ...((body.objectiveIds || []).length ? { objectiveIds: [...body.objectiveIds].sort() } : {}), courseId: body.courseId, quizId: body.quizId || null, materialIds: [...body.materialIds].sort(), instructions: body.instructions.trim() });
   const previous = await Session.findOne({ owner, requestId: body.requestId });
   if (previous) {
     if (previous.requestHash !== requestHash) fail('This request ID belongs to different instructions.', 409, 'REQUEST_ID_CONFLICT');
@@ -414,7 +420,7 @@ export async function createAssistantSession(user, body, internal = {}) {
   await ownedMaterials(draft);
   const existingQuiz = body.quizId ? await loadQuiz(body.quizId, owner) : null;
   if (body.quizId && (!existingQuiz || String(existingQuiz.folder) !== body.courseId)) fail('Learning object not found in this course.', 404, 'NOT_FOUND');
-  if (existingQuiz) assertColumnCompatibleQuiz(existingQuiz);
+  if (existingQuiz) assertCompatibleQuiz(existingQuiz, targetFormat);
   const id = new mongoose.Types.ObjectId();
   await Session.init();
   let session;
@@ -422,7 +428,7 @@ export async function createAssistantSession(user, body, internal = {}) {
     session = await Session.create({ ...draft, _id: id, requestId: body.requestId, requestHash,
       quizId: existingQuiz?._id || new mongoose.Types.ObjectId(), createdQuiz: !existingQuiz,
       quizName: existingQuiz?.name || `Studio learning object ${String(id).slice(-6)}`,
-      teachingRequirements: internal.teachingRequirements || updateTeachingRequirements(null, body.instructions, body.requestId), workflowTarget, continueAfterPlan: internal.continueAfterPlan === true,
+      teachingRequirements, workflowTarget, targetFormat, continueAfterPlan: internal.continueAfterPlan === true,
       instructions: body.instructions.trim(), promptBased: body.promptBased === true && !body.materialIds.length, objectiveIds: body.objectiveIds || [], canonicalObjectives: body.canonicalObjectives === true,
       status: 'planning', phase: 'planning', events: [event('started', 'Preparing the course workspace.')] });
   } catch (error) {
@@ -456,7 +462,7 @@ export async function updateAssistantPlan(user, id, body, internal = {}) {
       // Validate the instructor's allocation without treating stale task text as
       // a newly approved per-question plan. The model must rebuild distinct tasks.
       const requested = { ...body, plan: body.plan.map(({ questionTasks, ...row }) => row) };
-      validateAssistantApproval(requested, undefined, session.sources);
+      validateAssistantApproval(requested, undefined, session.sources, session.targetFormat);
       const materials = await ownedMaterials(reserved);
       const context = materials.length ? await buildAssistantContext(materials, { userId: String(session.owner) })
         : { context: 'Brainstorming from the saved teaching brief. No source materials were supplied.' };
@@ -464,11 +470,11 @@ export async function updateAssistantPlan(user, id, body, internal = {}) {
       const rebuilt = await authoringOperation('rebuild_question_tasks', 'Rebuild the edited question allocation',
         () => proposeAssistantPlan({ instructions: session.instructions, objectives: body.objectives,
           sources: session.sources, context: context.context, teachingBrief: session.teachingBrief, userId: String(session.owner),
-          currentPlan: requested.plan, targetQuestionCount: targetCount,
+          currentPlan: requested.plan, targetFormat: session.targetFormat, targetQuestionCount: targetCount,
           revisionRequest: `Use exactly this instructor-edited allocation, in the same row order, without changing objectives, types, difficulty or counts. Rebuild every distinct per-question task. ${JSON.stringify(requested.plan)}` }));
       body = { ...body, plan: assertQuestionTaskAllocation(requested.plan, rebuilt) };
     }
-    validateAssistantApproval(body, undefined, session.sources);
+    validateAssistantApproval(body, undefined, session.sources, session.targetFormat);
     const total = (body.plan || []).reduce((n, row) => n + row.count, 0);
     const spec = internal.teachingRequirements || updateTeachingRequirements(session.teachingRequirements, `${total} questions`, `plan-edit-${reserved.revision}`);
     if (!internal.teachingRequirements && spec.fields?.questionCount) spec.fields.questionCount.source = 'plan-edit';
@@ -539,7 +545,11 @@ export async function approveAssistantPlan(user, id, body) {
   await assertSources(session);
   const quiz = await loadQuiz(session.quizId, session.owner);
   if (quizFingerprint(quiz) !== session.quizFingerprint) sourceChanged();
-  validateAssistantApproval(session, undefined, session.sources);
+  validateAssistantApproval(session, undefined, session.sources, session.targetFormat);
+  const requestedTypes = (authoring?.teachingRequirements || session.teachingRequirements)?.fields?.questionTypeCount?.value;
+  if (requestedTypes != null && new Set(session.plan.map(row => row.questionType)).size !== requestedTypes) {
+    fail(`The plan must include ${requestedTypes} distinct question types before generation.`, 422, 'STUDIO_ASSISTANT_REQUIREMENTS');
+  }
   session = await Session.findOneAndUpdate({ _id: session._id, owner: session.owner, revision: body.revision, status: 'awaiting_approval' }, {
     $set: { approvedRevision: session.revision, approvedAt: new Date(), approvedPlanHash: digest({ objectives: session.objectives, plan: session.plan }),
       questionJobRequestId: `asst-q-${session._id}-${session.attempt + 1}` }, $inc: { revision: 1 }
@@ -591,5 +601,5 @@ export async function assistantPreviewDocument(owner, id) {
   const readyIds = job.items.filter(item => item.status === 'ready').map(item => item.savedQuestionId);
   const questions = await Question.find({ _id: { $in: readyIds }, quiz: session.quizId, createdBy: owner, generationJob: job._id }).sort({ order: 1 });
   if (!questions.length) fail('No generated questions are ready to preview yet.', 404, 'NOT_FOUND');
-  return buildNativeH5PDocument({ ...quiz.toObject(), questions, settings: { ...(quiz.settings.toObject?.() || quiz.settings), targetFormat: 'column' }, containerMode: 'column', chapters: [] }, { containerMode: 'column' });
+  return buildNativeH5PDocument({ ...quiz.toObject(), questions }, { containerMode: session.targetFormat });
 }

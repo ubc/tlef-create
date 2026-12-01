@@ -813,6 +813,9 @@ describe('CREATE Guide knowledge retrieval', () => {
     ['No questions prepared supporting material stopped before AI review question generation', 'Questions needing attention', 'it is not an incorrect-answer verdict'],
     ['No questions prepared no checked questions to preview earlier accepted activity remains available', 'Questions needing attention', 'An earlier accepted activity remains available'],
     ['MATERIAL_INDEX_MISSING Restore material search Materials are searchable again Resume task upload files again', 'Questions needing attention', 'restore selected material search without changing the files or generating questions'],
+    ['Studio attachment Processing failed Retry processing same file Resume task', 'Add context with + or @', 'Retry processing'],
+    ['H5P playbook Interactive Book five different question types choose types quiz preview download', 'Choose a quiz layout and question mix', 'five compatible types'],
+    ['Interactive Book Chapter 1 Edit chapters By Question Type Save Chapters Preview Download H5P', 'Edit Interactive Book chapters', 'By Question Type'],
     ['QUESTION_DUPLICATE_DETECTED duplicate check too similar change fact subpoint reasoning focus preserve topic exclusions', 'Questions needing attention', 'review the updated proposal before choosing **Accept plan & generate** to explicitly retry'],
     ['Question set preview refused-to-connect blocked connection refresh Studio saved preview', 'Media preview and save troubleshooting', 'it does not generate questions again']
   ])('retrieves actionable clarification and preview recovery guidance: %s', async (query, section, content) => {
@@ -968,15 +971,15 @@ describe('CREATE Guide knowledge retrieval', () => {
       && source.content.includes('**Save Plan**'))).toBe(true);
   });
 
-  test('retrieves how to resume a quiz from its Course Home card', async () => {
+  test('retrieves how to resume a quiz from the Course Home list', async () => {
     const sources = await helpKnowledgeService.retrieve(
-      'Where do I open a completed Quiz on Course Home to preview saved questions?',
+      'Which row in the Course Home quizzes list opens a completed quiz to preview saved questions?',
       { route: '/course/course-1', activeTab: 'Quizzes' },
       4
     );
 
     expect(sources.some(source => source.section === 'Create and open Quizzes'
-      && source.content.includes('select its card in **Quizzes**')
+      && source.content.includes('select its row in **Quizzes**')
       && source.content.includes('**Find Quiz**')
       && source.content.includes('marked **Complete**'))).toBe(true);
   });

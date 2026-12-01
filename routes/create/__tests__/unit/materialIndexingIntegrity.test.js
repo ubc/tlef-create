@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 process.env.RAG_SKIP_AUTO_INIT = 'true';
-const { QuizRAGService } = await import('../../services/ragService.js');
+const { QuizRAGService, chunkEmbeddingText } = await import('../../services/ragService.js');
 const { getChunkSectionLabel } = await import('../../utils/chunkLabels.js');
 
 function fixture() {
@@ -28,6 +28,12 @@ function fixture() {
 afterEach(() => jest.restoreAllMocks());
 
 describe('material indexing integrity', () => {
+  test('preserves supplementary math symbols at both ends of an embedding window', () => {
+    const text = `${'a'.repeat(249)}𝑟${'b'.repeat(49)}𝑃tail`;
+    const chunks = chunkEmbeddingText(text);
+    expect(chunks).toEqual([`${'a'.repeat(249)}𝑟${'b'.repeat(49)}𝑃`, `${'b'.repeat(49)}𝑃tail`]);
+  });
+
   test('partial/uncertain writes stay failed and a retry replaces rather than duplicates vectors', async () => {
     const { service, material, vectors } = fixture();
     let fail = true;

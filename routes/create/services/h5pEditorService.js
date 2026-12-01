@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { Readable } from 'node:stream';
 import { resolveNativeH5PContainerMode } from './h5pNativeDocumentConfig.js';
+import { resolveInteractiveBookChapters } from './interactiveBookChapters.js';
 
 const MAX_LIBRARY_LENGTH = 200;
 const MAX_TITLE_LENGTH = 255;
@@ -56,10 +57,12 @@ function normalizeFingerprintValue(value) {
  * progress, or other unrelated Quiz metadata updates the parent timestamp.
  */
 export function buildH5PSourceFingerprint(quiz) {
+  const containerMode = resolveNativeH5PContainerMode(quiz);
+  const chapters = containerMode === 'interactive-book' ? resolveInteractiveBookChapters(quiz) : quiz?.chapters || [];
   const source = {
     name: quiz?.name || '',
-    containerMode: resolveNativeH5PContainerMode(quiz),
-    chapters: (quiz?.chapters || []).map(chapter => ({
+    containerMode,
+    chapters: chapters.map(chapter => ({
       title: chapter?.title || '',
       questionIds: (chapter?.questionIds || []).map(id => id?.toString?.() || String(id)),
       containerType: chapter?.containerType || 'column',

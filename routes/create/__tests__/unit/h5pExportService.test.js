@@ -1,6 +1,7 @@
 import { describe, test, expect } from '@jest/globals';
 import {
   buildIBChapter,
+  buildNativeH5PDocument,
   convertQuestionToH5P,
   generateH5PColumn,
   generateH5PDialogCards,
@@ -13,6 +14,27 @@ function expectValidSubContentId(obj) {
 }
 
 describe('h5pExportService', () => {
+  test('Interactive Book defaults to objective chapters and renders manual chapter order', async () => {
+    const discussion = (id, text, objective) => ({ _id: id, type: 'discussion', questionText: text, learningObjective: objective });
+    const quiz = { name: 'Chapter test', settings: { targetFormat: 'interactive-book' },
+      learningObjectives: [{ _id: 'b', order: 1, text: 'Apply the method' },
+        { _id: 'a', order: 0, text: 'Describe the method', generationMetadata: { title: 'Method overview' } }],
+      questions: [discussion('first', 'First prompt', 'a'), discussion('second', 'Second prompt', { _id: 'b' }),
+        discussion('third', 'Third prompt', 'a')] };
+    const chapters = (await buildNativeH5PDocument(quiz)).parameters.chapters;
+    expect(chapters.map(chapter => [chapter.metadata.title, chapter.params.content.length]))
+      .toEqual([['Method overview', 2], ['Apply the method', 1]]);
+    const updated = await buildNativeH5PDocument({ ...quiz, chapters: [
+      { title: 'Practice', questionIds: ['third', 'second', 'first'], containerType: 'column' }
+    ] });
+    const [practice] = updated.parameters.chapters;
+    expect(practice.metadata.title).toBe('Practice');
+    const texts = practice.params.content.map(item => JSON.stringify(item.content.params));
+    expect(texts[0]).toContain('Third prompt');
+    expect(texts[1]).toContain('Second prompt');
+    expect(texts[2]).toContain('First prompt');
+  });
+
   describe('multiple-choice answer presentation', () => {
     test.each(['single', 'multiple'])('%s-choice answers randomize in Column, Question Set and Book without changing saved answer or feedback identity', selectionMode => {
       const question = {

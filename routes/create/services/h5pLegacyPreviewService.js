@@ -3,6 +3,7 @@
 import { convertQuestionToH5P, generateH5PQuestionSet, buildInteractiveBookContent,
   INTERACTIVE_BOOK_UNSUPPORTED_TYPES, QUESTION_SET_UNSUPPORTED_TYPES } from './h5pExportService.js';
 import { previewStylesheetUrl } from './h5pPreviewStylesService.js';
+import { resolveInteractiveBookChapters } from './interactiveBookChapters.js';
 import LIBRARY_REGISTRY, { getNeededLibraries } from '../config/h5pLibraryRegistry.js';
 import { resolveNativePreviewAssets as resolveLibraryDependencies } from './h5pNativePreviewService.js';
 
@@ -26,9 +27,7 @@ export async function renderLegacyH5PPreview(quiz, questions, containerMode = 'c
       neededLibNames.add('H5P.Column');
     } else {
       mainLibrary = 'H5P.InteractiveBook';
-      const chapters = quiz.chapters && quiz.chapters.length > 0
-        ? quiz.chapters
-        : [{ title: 'Chapter 1', questionIds: embeddable.map(q => q._id), containerType: 'column', passPercentage: 50 }];
+      const chapters = resolveInteractiveBookChapters({ questions, chapters: quiz.chapters, learningObjectives: quiz.learningObjectives });
       contentParams = buildInteractiveBookContent(chapters, questions, quiz);
       containerId = 'h5p-ib-container';
       neededLibNames.add('H5P.InteractiveBook');

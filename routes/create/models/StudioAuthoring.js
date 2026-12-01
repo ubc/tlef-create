@@ -42,7 +42,7 @@ message.index({ owner: 1, sessionId: 1, _id: 1 });
 const run = new mongoose.Schema({
   owner: { type: id, required: true }, sessionId: { type: id, required: true },
   requestId: { type: String, required: true }, requestHash: String,
-  kind: { type: String, enum: ['create', 'message', 'approve', 'retry', 'accept', 'reject', 'restore', 'manual', 'save_objectives'], required: true },
+  kind: { type: String, enum: ['create', 'message', 'approve', 'retry', 'accept', 'reject', 'restore', 'manual', 'save_objectives', 'save_chapters'], required: true },
   nativeTeachingState: mongoose.Schema.Types.Mixed,
   partialBaseline: mongoose.Schema.Types.Mixed,
   nativeObjectiveEdit: mongoose.Schema.Types.Mixed,

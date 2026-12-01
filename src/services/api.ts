@@ -1774,6 +1774,8 @@ export interface StudioSourceStatus {
 }
 
 export interface StudioAssistantObjective {
+  title?: string;
+  order?: number;
   id: string;
   text: string;
   sourceReferences?: SourceReference[];
@@ -1836,6 +1838,7 @@ export interface StudioQuestionGenerationItem {
 }
 
 export interface StudioAssistantSession {
+  targetFormat?: 'column' | 'interactive-book' | 'question-set';
   teachingBrief?: AuthoringTeachingBrief | null;
   teachingRequirements?: TeachingRequirements;
   id: string;
@@ -1928,7 +1931,8 @@ export interface AuthoringVersion {
   sourceReferences?: SourceReference[];
   teachingBrief?: AuthoringTeachingBrief | null;
   teachingPlan?: { objectives: StudioAssistantObjective[]; plan: StudioAssistantPlanItem[] } | null;
-  questions: Array<{ id: string; index: number; type: string; text: string; explanation?: string; sourceReferences: SourceReference[]; reviewSummary?: QuestionReviewSummary; reviewFlags?: { reason: string; issues: string[] } }>;
+  chapters?: Quiz['chapters'];
+  questions: Array<{ id: string; index: number; type: string; text: string; learningObjectiveId?: string; explanation?: string; sourceReferences: SourceReference[]; reviewSummary?: QuestionReviewSummary; reviewFlags?: { reason: string; issues: string[] } }>;
 }
 export interface AuthoringClarification {
   question: string; options: string[];
@@ -2020,7 +2024,7 @@ export const studioAuthoringApi = {
   get: (id: string): Promise<ApiResponse<{ session: AuthoringSession }>> => apiClient.get(`/h5p-editor/authoring/sessions/${encodeURIComponent(id)}`),
   create: (body: AuthoringContextSelection & { requestId: string; quizId?: string; instructions: string; autoApprove: boolean; mode?: AuthoringMode; templateContentId?: string }): Promise<ApiResponse<{ session: AuthoringSession }>> =>
     apiClient.post('/h5p-editor/authoring/sessions', body),
-  command: (id: string, command: 'message' | 'save_objectives' | 'approve' | 'retry' | 'accept' | 'reject' | 'restore', body: { requestId: string; revision: number; text?: string; clarificationAnswers?: AuthoringClarificationAnswers; objectives?: Array<{ id: string; text: string }>; assistantRevision?: number; versionId?: string; planRevision?: number; context?: AuthoringContextSelection; delivery?: 'queue'; mode?: AuthoringMode }): Promise<ApiResponse<{ session: AuthoringSession }>> =>
+  command: (id: string, command: 'message' | 'save_objectives' | 'save_chapters' | 'approve' | 'retry' | 'accept' | 'reject' | 'restore', body: { requestId: string; revision: number; text?: string; clarificationAnswers?: AuthoringClarificationAnswers; objectives?: Array<{ id: string; text: string }>; assistantRevision?: number; versionId?: string; chapters?: Quiz['chapters']; planRevision?: number; context?: AuthoringContextSelection; delivery?: 'queue'; mode?: AuthoringMode }): Promise<ApiResponse<{ session: AuthoringSession }>> =>
     apiClient.post(`/h5p-editor/authoring/sessions/${encodeURIComponent(id)}/${command}`, body),
   cancel: (id: string, revision: number): Promise<ApiResponse<{ session: AuthoringSession }>> =>
     apiClient.post(`/h5p-editor/authoring/sessions/${encodeURIComponent(id)}/cancel`, { revision }),

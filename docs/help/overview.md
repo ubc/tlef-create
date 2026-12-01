@@ -27,7 +27,7 @@ Existing questions remain reviewable even if an older progress flag is missing o
 
 ## Create and open Quizzes
 
-On Course Home, **Quizzes** sits beside **Course Materials** on wide screens. On narrow screens, materials appear first. Use **Find Quiz** to filter the cards by name or **Add Quiz** to create another. To resume a Quiz, select its card in **Quizzes**. A Quiz with saved questions is marked **Complete** and opens **Preview and export**. A Quiz without saved questions opens its next creation step.
+On Course Home, **Quizzes** sits beside **Course Materials** on wide screens. On narrow screens, materials appear first. Use **Find Quiz** to filter the list by name or **Add Quiz** to create another. Each row shows the Quiz name, question count, and its next step. To resume a Quiz, select its row in **Quizzes**. A Quiz with saved questions is marked **Complete** and opens **Preview and export**. A Quiz without saved questions opens its next creation step.
 
 Use the **Course Materials** toolbar to upload files, import from Canvas, add a URL, or paste text. The panel shows how many sources are ready and flags sources that need attention. On wide screens the panels scroll independently, and **Linked Studio activities** sits below the materials.
 

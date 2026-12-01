@@ -142,7 +142,7 @@ describe('CourseView quiz creation', () => {
     expect(mocks.navigate).toHaveBeenCalledWith('/course/course-1/quiz/quiz-2');
   });
 
-  it('marks a Quiz with saved questions complete and opens Preview from its card', async () => {
+  it('marks a Quiz with saved questions complete and opens Preview from its row', async () => {
     mocks.getMaterials.mockResolvedValue({
       materials: [{
         _id: 'material-1',
@@ -160,15 +160,15 @@ describe('CourseView quiz creation', () => {
       </Provider>
     );
 
-    const quizCard = await screen.findByRole('button', { name: /Quiz 1.*Complete.*Preview and export/ });
+    const quizRow = await screen.findByRole('button', { name: /Quiz 1.*1 question.*Complete.*Preview and export/ });
     expect(screen.queryByText(/Next in Quiz 1/)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Open Quiz 1' })).not.toBeInTheDocument();
 
-    fireEvent.click(quizCard);
+    fireEvent.click(quizRow);
     expect(mocks.navigate).toHaveBeenCalledWith('/course/course-1/quiz/quiz-1?tab=preview');
   });
 
-  it('keeps materials first in reading order and filters Quiz cards', async () => {
+  it('keeps materials first in reading order and filters the Quiz list', async () => {
     mocks.getMaterials.mockResolvedValue({
       materials: [{
         _id: 'material-1',

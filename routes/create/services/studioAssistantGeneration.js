@@ -52,7 +52,7 @@ export function createAssistantGenerationService({ QuizModel = Quiz, jobs = ques
     .populate('materials').populate('learningObjectives')
     .populate({ path: 'questions', populate: { path: 'learningObjective', select: 'text order' }, options: { sort: { order: 1 } } });
 
-  return async function runAssistantGeneration({ user, userId, quizId, requestId, materialIds, questionConfigs, retryFromRequestId, promptBased = false, trustedSources = [],
+  return async function runAssistantGeneration({ user, userId, quizId, requestId, materialIds, questionConfigs, retryFromRequestId, promptBased = false, trustedSources = [], targetFormat = 'column',
     assertActive = async () => {}, assertQuizSnapshot = async () => {}, onProgress = async () => {}, signal }) {
     const owner = String(userId || user?.id || user?._id || '');
     if (!mongoose.isValidObjectId(owner) || !mongoose.isValidObjectId(quizId) || !/^[a-zA-Z0-9-]{16,80}$/.test(requestId || '')) {
@@ -88,8 +88,8 @@ export function createAssistantGenerationService({ QuizModel = Quiz, jobs = ques
       const previous = await jobs.get(owner, requestId);
       if (!previous) await assertQuizSnapshot(quiz);
       const configs = normalizeGenerationConfigs(questionConfigs || expandAssistantQuestionPlan(quiz));
-      if (configs.length > 20 || configs.some(config => !getH5PTypeAdapter(config.questionType)?.containers.includes('column'))) {
-        throw failure('Choose at most 20 questions using supported Column question types.', 'ASSISTANT_PLAN_INVALID', 400);
+      if (configs.length > 20 || configs.some(config => !getH5PTypeAdapter(config.questionType)?.containers.includes(targetFormat))) {
+        throw failure('Choose at most 20 questions using types supported by the selected layout.', 'ASSISTANT_PLAN_INVALID', 400);
       }
       if (previous?.abandoned) throw failure('This generation request was closed. Start a new attempt.', 'GENERATION_REQUEST_ABANDONED');
       if (previous && previous.requestHash !== questionGenerationRequestHash({ quizId, mode: 'append', questionConfigs: configs })) {
@@ -97,8 +97,8 @@ export function createAssistantGenerationService({ QuizModel = Quiz, jobs = ques
       }
       let readiness = { ready: true };
       if (!previous) {
-        if (quiz.questions.some(question => !getH5PTypeAdapter(question.type)?.containers.includes('column'))) {
-          throw failure('This learning object contains questions that cannot be combined in a Column package. Choose a compatible learning object before generating.', 'ASSISTANT_CONTAINER_INCOMPATIBLE', 400);
+        if (quiz.questions.some(question => !getH5PTypeAdapter(question.type)?.containers.includes(targetFormat))) {
+          throw failure('This learning object contains questions incompatible with the selected layout. Choose a compatible learning object before generating.', 'ASSISTANT_CONTAINER_INCOMPATIBLE', 400);
         }
         const suppliedIds = materialIds === undefined ? quiz.materials.map(material => material._id) : materialIds;
         if (!Array.isArray(suppliedIds) || (!suppliedIds.length && !promptBased) || suppliedIds.some(id => !mongoose.isValidObjectId(id))) {
@@ -158,7 +158,7 @@ export function createAssistantGenerationService({ QuizModel = Quiz, jobs = ques
       if (job.questionIds.some(id => !visibleIds.has(String(id)))) {
         throw failure('Some generated questions were changed or removed. Review the current learning object before creating its Studio draft.', 'GENERATION_SNAPSHOT_CHANGED');
       }
-      const document = await buildDocument(published, { containerMode: 'column' });
+      const document = await buildDocument(published, { containerMode: targetFormat });
       await checkContext();
       return { job: serializeQuestionJob(job), jobId: String(job._id), quiz: published, document };
     } catch (error) {

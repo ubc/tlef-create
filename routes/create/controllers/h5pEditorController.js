@@ -122,7 +122,7 @@ async function loadQuizForEditor(quizId, userId) {
       populate: { path: 'learningObjective', select: 'text order' },
       options: { sort: { order: 1 } }
     })
-    .populate('learningObjectives', 'text order updatedAt');
+    .populate('learningObjectives', 'text order updatedAt generationMetadata.title');
 }
 
 async function removeImportedContentOnFailure(contentId) {
