@@ -1,7 +1,7 @@
 import { expect, jest, test } from '@jest/globals';
 import { verifyH5PPreviewToken } from '../../utils/h5pPreviewToken.js';
 
-jest.unstable_mockModule('../../services/lumiService.js', () => ({ rewriteLtiAssetUrls: jest.fn(), renderContent: jest.fn() }));
+jest.unstable_mockModule('../../services/lumiService.js', () => ({ rewriteLtiAssetUrls: jest.fn(), renderContent: jest.fn(), getEditor: jest.fn(), toLumiUser: jest.fn() }));
 jest.unstable_mockModule('../../models/Quiz.js', () => ({ default: {} }));
 jest.unstable_mockModule('../../services/canvasToolkitConnection.js', () => ({ canvasBaseUrl: jest.fn() }));
 jest.unstable_mockModule('../../services/gradePassbackService.js', () => ({ submitScore: jest.fn() }));

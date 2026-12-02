@@ -12,9 +12,9 @@ describe('course Studio activity navigation', () => {
     render(view());
     expect(await screen.findByText('Course reflection')).toBeVisible();
     expect(list).toHaveBeenCalledWith({ folderId: 'course-1' });
-    expect(screen.getByRole('link', { name: 'Continue in Studio' })).toHaveAttribute('href', '/h5p-studio?contentId=studio-1');
-    expect(screen.getByRole('link', { name: 'Course source: Reflection' })).toHaveAttribute('href', '/course/course-1/quiz/quiz-1?tab=review');
-    expect(screen.getByText(/Studio saves its own version/)).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Course reflection' })).toHaveAttribute('href', '/h5p-studio?contentId=studio-1');
+    expect(screen.getByRole('link', { name: 'Reflection' })).toHaveAttribute('href', '/course/course-1/quiz/quiz-1?tab=review');
+    expect(screen.getByText('Saved')).toBeVisible();
   });
   it('ignores a previous course response after navigation', async () => {
     let finish!: (value: unknown) => void;
@@ -23,7 +23,7 @@ describe('course Studio activity navigation', () => {
     rendered.rerender(view('course-2'));
     await act(async () => { finish({ data: { contents: [content] } }); });
     expect(screen.queryByText('Course reflection')).not.toBeInTheDocument();
-    expect(screen.getByText(/Open a learning object's/)).toBeVisible();
+    expect(await screen.findByText('Linked Studio activities · 0')).toBeInTheDocument();
   });
   it('offers retry on failure and does not label it an empty course', async () => {
     list.mockRejectedValueOnce(new Error('offline'));

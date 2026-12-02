@@ -78,7 +78,7 @@ describe('checked activity preview permission wiring', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Question set preview/ }));
     const frame = await screen.findByTitle('Checked question set preview');
     expect(frame).toHaveAttribute('sandbox', type === 'audio-recorder' ? 'allow-scripts allow-same-origin allow-downloads' : 'allow-scripts');
-    expect(frame).toHaveAttribute('allow', ['audio-recorder', 'speak-the-words'].includes(type) ? 'fullscreen; microphone *' : 'fullscreen');
+    expect(frame).toHaveAttribute('allow', ['audio-recorder', 'speak-the-words'].includes(type) ? "fullscreen; microphone *; camera 'none'" : "fullscreen; camera 'none'");
     expect(mocks.command).not.toHaveBeenCalled();
   });
 

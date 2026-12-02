@@ -9,7 +9,8 @@ export default defineConfig({
     environment: 'jsdom',
     setupFiles: './src/test/setup.ts',
     css: true,
-    exclude: ['routes/**', 'e2e/**', 'evals/**', 'output/**', 'node_modules/**'],
+    // scripts/ holds node:test suites; run them with node --test.
+    exclude: ['routes/**', 'e2e/**', 'evals/**', 'output/**', 'node_modules/**', 'scripts/**'],
   },
   resolve: {
     alias: {
