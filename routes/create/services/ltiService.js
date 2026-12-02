@@ -2,6 +2,7 @@ import { createMaterialImageQuestionPreviewURLs } from './materialImageQuestionP
 import { createRequire } from 'module';
 import { rewriteLtiAssetUrls, renderContent } from './lumiService.js';
 import Quiz from '../models/Quiz.js';
+import { getMongoUri } from '../config/database.js';
 import { addCanvasResizeBridge } from './canvasPlayerPage.js';
 import { canvasBaseUrl } from './canvasToolkitConnection.js';
 import { canvasLtiPlatformConfig } from './canvasLtiPlatformConfig.js';
@@ -30,12 +31,12 @@ const require = createRequire(import.meta.url);
 const lti = require('ltijs').Provider;
 
 const LTI_KEY = process.env.LTI_KEY || 'LTIKEY-default-change-in-production';
-const LTI_PORT = parseInt(process.env.LTI_PORT || '7737', 10);
-const MONGODB_URI = process.env.MONGODB_URI;
-// LTI_PUBLIC_URL must be reachable from Canvas. If Canvas is in Docker, use host.docker.internal
-const LTI_PUBLIC_URL = process.env.LTI_PUBLIC_URL || `http://localhost:${LTI_PORT}`;
+// LTI_PUBLIC_URL must be reachable from Canvas: the main server's origin plus
+// the /lti mount path. If Canvas is in Docker, use host.docker.internal
+const LTI_PUBLIC_URL = process.env.LTI_PUBLIC_URL || `http://localhost:${process.env.PORT || 8051}/lti`;
 
-export function buildLtiMixedActivityItems(snapshot, { quiz, resourceLinkId, deviceProfiles = new Map() }) {
+// basePath is the tool's mount path (req.baseUrl, e.g. /lti) so item links keep it.
+export function buildLtiMixedActivityItems(snapshot, { quiz, resourceLinkId, deviceProfiles = new Map(), basePath = '' }) {
   return (snapshot?.questions || []).map((question, index) => ({
     title: `Question ${index + 1}`,
     scored: !isNonGradedTextLesson(question.type) && !isNonGradedDataActivity(question.type)
@@ -49,7 +50,7 @@ export function buildLtiMixedActivityItems(snapshot, { quiz, resourceLinkId, dev
     microphone: isSpeechQuestionType(question.type) || question.type === 'audio-recorder'
       || deviceProfiles.get(String(question._id))?.recording === true,
     recording: question.type === 'audio-recorder' || deviceProfiles.get(String(question._id))?.recording === true,
-    url: `/h5p/mixed/${encodeURIComponent(resourceLinkId)}/${encodeURIComponent(String(question._id))}?token=${encodeURIComponent(createH5PPreviewToken({
+    url: `${basePath}/h5p/mixed/${encodeURIComponent(resourceLinkId)}/${encodeURIComponent(String(question._id))}?token=${encodeURIComponent(createH5PPreviewToken({
       userId: quiz.createdBy, quizId: quiz._id, questionId: question._id
     }))}`
   }));
@@ -69,17 +70,13 @@ export async function resolveLtiMixedActivityDeviceProfiles(snapshot, { quiz }) 
 }
 
 /**
- * Start the LTI 1.3 server on a separate port
+ * Set up the LTI 1.3 tool and return its Express app, which server.js mounts
+ * at /lti. Links in pages it renders use req.baseUrl so they keep that prefix.
  */
 export async function startLtiServer() {
-  if (!MONGODB_URI) {
-    console.error('❌ LTI: MONGODB_URI not set, skipping LTI server startup');
-    return;
-  }
-
-  // Setup ltijs with MongoDB
+  // Same database lookup as the main app (MONGODB_URI or MONGO_URI)
   lti.setup(LTI_KEY, {
-    url: MONGODB_URI
+    url: getMongoUri()
   }, {
     appRoute: '/',
     loginRoute: '/login',
@@ -132,7 +129,7 @@ export async function startLtiServer() {
       if (exportRecord?.canvasExport?.playerMode === 'mixed-activity') {
         const snapshot = exportRecord.canvasExport.mixedActivitySnapshot;
         const deviceProfiles = await resolveLtiMixedActivityDeviceProfiles(snapshot, { quiz });
-        const items = buildLtiMixedActivityItems(snapshot, { quiz, resourceLinkId: quizExportId, deviceProfiles });
+        const items = buildLtiMixedActivityItems(snapshot, { quiz, resourceLinkId: quizExportId, deviceProfiles, basePath: req.baseUrl });
         if (items.length === 0) return res.status(404).send('Mixed Activity snapshot is empty');
         res.removeHeader('Content-Security-Policy');
         if (items.some(item => item.camera)) {
@@ -143,8 +140,8 @@ export async function startLtiServer() {
           title: snapshot.title || quiz.name,
           items,
           scoreEndpoint: typeof req.query?.ltik === 'string'
-            ? `/score?ltik=${encodeURIComponent(req.query.ltik)}`
-            : '/score'
+            ? `${req.baseUrl}/score?ltik=${encodeURIComponent(req.query.ltik)}`
+            : `${req.baseUrl}/score`
         }));
       }
 
@@ -243,15 +240,17 @@ export async function startLtiServer() {
     }
   });
 
-  // Deploy on separate port
-  await lti.deploy({ port: LTI_PORT });
+  // Serverless: no listener of its own; the main server mounts lti.app
+  await lti.deploy({ serverless: true, silent: true });
 
   // Register Canvas platform (if not already registered)
   await registerCanvasPlatform();
 
-  console.log(`✅ LTI 1.3 server running on port ${LTI_PORT}`);
+  console.log(`✅ LTI 1.3 tool ready at ${LTI_PUBLIC_URL}`);
   console.log(`   JWKS: ${LTI_PUBLIC_URL}/keys`);
   console.log(`   Launch: ${LTI_PUBLIC_URL}/`);
+
+  return lti.app;
 }
 
 /**

@@ -1,5 +1,5 @@
 import { describe, expect, jest, test } from '@jest/globals';
-import { feedbackReviewSchema, reviewQuestionFeedback } from '../../services/questionFeedbackReview.js';
+import { feedbackReviewSchema, hasAssessmentCriteria, reviewQuestionFeedback } from '../../services/questionFeedbackReview.js';
 
 // Review rules are sent as cacheable instructions; per-question data as prompt.
 const sent = ({ instructions = '', prompt = '' }) => `${instructions}\n\n${prompt}`;
@@ -32,12 +32,28 @@ describe('independent question feedback review', () => {
     [{ ...reviewed, followsInstructorRequest: false }, 'INSTRUCTION_MISMATCH'],
     [{ ...reviewed, evidenceIsSufficient: false }, 'EVIDENCE_INSUFFICIENT'],
     [{ ...reviewed, contentIsValid: false }, 'ANSWER_INVALID'],
-    [{ ...reviewed, rubricIsAppropriate: false }, 'RUBRIC_INVALID'],
     [{ ...reviewed, feedback: [] }, 'FEEDBACK_INVALID'],
     [{}, 'REVIEW_INVALID_RESPONSE']
   ])('reports a structured failure without storing review prose', async (payload, reason) => {
     await expect(reviewQuestionFeedback(question, { questionType: 'multiple-choice', complete: complete(payload) }))
       .rejects.toMatchObject({ code: 'QUESTION_QUALITY_REVIEW', qualityFailureReason: reason });
+  });
+  test('ignores a rubric verdict on keyed multiple choice that has no assessment criteria', async () => {
+    const result = await reviewQuestionFeedback(question, { questionType: 'multiple-choice', complete: complete({ ...reviewed, rubricIsAppropriate: false, issues: [] }) });
+    expect(result.qualityReview).toBe('ai-feedback-reviewed');
+  });
+  test.each([
+    ['option point weights', { ...question, content: { ...question.content, options: question.content.options.map((option, index) => ({ ...option, points: index ? 0 : 2 })) } }],
+    ['a rubric', { ...question, rubric: [{ criterion: 'Names the phase change', points: 1 }] }],
+    ['a sample answer', { ...question, content: { ...question.content, sampleAnswer: 'Gas becomes liquid.' } }]
+  ])('still rejects a rubric verdict when the draft carries %s', async (_label, draft) => {
+    await expect(reviewQuestionFeedback(draft, { questionType: 'multiple-choice', complete: complete({ ...reviewed, rubricIsAppropriate: false }) }))
+      .rejects.toMatchObject({ code: 'QUESTION_QUALITY_REVIEW', qualityFailureReason: 'RUBRIC_INVALID' });
+  });
+  test('recognizes only populated assessment criteria', () => {
+    expect(hasAssessmentCriteria(question)).toBe(false);
+    expect(hasAssessmentCriteria({ ...question, rubric: [], keywords: [], sampleAnswer: '', scoring: {} })).toBe(false);
+    expect(hasAssessmentCriteria({ ...question, keywords: [{ keyword: 'condensation', points: 1 }] })).toBe(true);
   });
   test('scopes review to one item without dropping the instructor constraints', async () => {
     const model = complete(reviewed);
@@ -174,14 +190,21 @@ describe('independent question feedback review', () => {
   test.each([
     ['wrong distractor derivation', { expression: '12 + 8 - 3', result: 20 }, 'ARITHMETIC_FALSE_EQUALITY'],
     ['wrong multiplication', { expression: '7 * 8', result: 54 }, 'ARITHMETIC_FALSE_EQUALITY'],
-    ['division by zero', { expression: '3 / 0', result: 0 }, 'ARITHMETIC_DIVISION_BY_ZERO'],
-    ['unsupported expression', { expression: 'Math.max(1, 2)', result: 2 }, 'ARITHMETIC_UNSUPPORTED_EXPRESSION']
+    ['division by zero', { expression: '3 / 0', result: 0 }, 'ARITHMETIC_DIVISION_BY_ZERO']
   ])('rejects %s rather than saving unchecked arithmetic or silently changing an answer', async (_label, calculation, qualityFailureReason) => {
     const payload = { ...reviewed, feedback: reviewed.feedback.map((item, index) => index === 1 ? { ...item, calculations: [calculation] } : item) };
     const model = complete(payload);
     await expect(reviewQuestionFeedback(question, { questionType: 'multiple-choice', complete: model }))
       .rejects.toMatchObject({ code: 'QUESTION_QUALITY_REVIEW', qualityCheck: 'arithmetic', qualityFailureReason });
     expect(model).toHaveBeenCalledTimes(1);
+  });
+  test('drops an unreadable declared calculation and keeps the reviewed qualitative feedback', async () => {
+    const calculation = { expression: '(charge_Ca2+ * charge_O2-) > (charge_K+ * charge_I-)' };
+    const payload = { ...reviewed, calculations: [calculation], feedback: reviewed.feedback.map((item, index) => index === 1 ? { ...item, calculations: [calculation] } : item) };
+    const result = await reviewQuestionFeedback(question, { questionType: 'multiple-choice', complete: complete(payload) });
+    expect(result.explanation).toBe(reviewed.explanation);
+    expect(result.explanation).not.toContain('charge_');
+    expect(result.content.options[1].chosenFeedback).not.toContain('charge_');
   });
   test('rejects false explicit prose equations even if the declared calculation list is empty', async () => {
     await expect(reviewQuestionFeedback(question, { questionType: 'multiple-choice', complete: complete({ ...reviewed, explanation: 'The result is 7 × 8 = 54.' }) }))

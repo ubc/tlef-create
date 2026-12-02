@@ -203,11 +203,11 @@ const Sidebar = ({ isOpen = false, onClose, collapsed = false, onToggleCollapse 
     navigate(`/course/${courseId}/quiz/${quizId}`);
   };
 
-  const handleCreateCourse = async (courseName: string, materials: Array<{ type: string; name: string; content?: string; file?: File }> = [], canvasCourseId?: string, canvasModuleId?: string) => {
+  const handleCreateCourse = async (courseName: string, materials: Array<{ type: string; name: string; content?: string; file?: File }> = [], canvasCourseId?: string) => {
     try {
       // Step 1: Create the folder/course (await this - it's fast)
       console.log(`📁 Creating course: ${courseName}`, canvasCourseId ? `(Canvas: ${canvasCourseId})` : '');
-      const response = await foldersApi.createFolder(courseName, 1, canvasCourseId, canvasModuleId);
+      const response = await foldersApi.createFolder(courseName, 1, canvasCourseId);
       const courseId = response.folder._id;
 
       // Step 2: Immediately add the new folder to the sidebar state
@@ -325,7 +325,7 @@ const Sidebar = ({ isOpen = false, onClose, collapsed = false, onToggleCollapse 
   return (
       <>
         {isOpen && <div className="sidebar-overlay" onClick={onClose} />}
-        <div className={`sidebar ${isOpen ? 'open' : ''} ${collapsed ? 'is-collapsed' : ''}`}>
+        <header className={`sidebar ${isOpen ? 'open' : ''} ${collapsed ? 'is-collapsed' : ''}`} aria-label="Sidebar">
           <div className="sidebar-header">
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <Link className="sidebar-title" to="/" onClick={onClose} aria-label="CREATE Dashboard">CREATE</Link>
@@ -381,58 +381,68 @@ const Sidebar = ({ isOpen = false, onClose, collapsed = false, onToggleCollapse 
                   No courses yet. Create your first course folder to get started.
                 </p>
             ) : (
-                folders.map((folder) => (
-                    <div key={folder._id}>
-                      <div
-                          className={`course-item ${activeCourse === folder._id ? 'active' : ''}`}
-                          onClick={() => handleCourseClick(folder._id)}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                          <span className="course-name">{folder.name}</span>
-                          {expandedCourses.includes(folder._id) ?
-                              <ChevronDown size={16} /> :
-                              <ChevronRight size={16} />
-                          }
-                        </div>
-                      </div>
+                <ul className="course-list">
+                {folders.map((folder) => (
+                    <li key={folder._id}>
+                      <h3 className="course-heading">
+                        <button
+                            type="button"
+                            className={`course-item ${activeCourse === folder._id ? 'active' : ''}`}
+                            onClick={() => handleCourseClick(folder._id)}
+                            aria-expanded={expandedCourses.includes(folder._id)}
+                            aria-controls={expandedCourses.includes(folder._id) && folder.quizzes ? `course-quizzes-${folder._id}` : undefined}
+                            aria-current={activeCourse === folder._id && !activeQuiz ? 'page' : undefined}
+                        >
+                          <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                            <span className="course-name">{folder.name}</span>
+                            {expandedCourses.includes(folder._id) ?
+                                <ChevronDown size={16} aria-hidden="true" /> :
+                                <ChevronRight size={16} aria-hidden="true" />
+                            }
+                          </span>
+                        </button>
+                      </h3>
 
                       {expandedCourses.includes(folder._id) && folder.quizzes && (
-                          <div className="quiz-list">
+                          <div className="quiz-list" id={`course-quizzes-${folder._id}`}>
+                            <ul className="quiz-items">
                             {folder.quizzes.map((quiz: string | { _id: string; name?: string; questions?: string[] }) => {
                               const quizId = typeof quiz === 'string' ? quiz : quiz._id;
                               const quizName = typeof quiz === 'string' ? `Quiz ${quiz}` : (quiz.name || `Quiz ${quizId}`);
                               const questionCount = typeof quiz === 'string' ? 0 : (quiz.questions?.length || 0);
                               
                               return (
-                                <button
-                                  type="button"
-                                  key={quizId}
-                                  className={`quiz-item ${activeQuiz === quizId ? 'active' : ''}`}
-                                  aria-current={activeQuiz === quizId ? 'page' : undefined}
-                                  aria-label={`${quizName}, ${questionCount} question${questionCount === 1 ? '' : 's'}`}
-                                  onClick={() => handleQuizClick(folder._id, quizId)}
-                                >
-                                  <span className="quiz-item-name" title={quizName}>{quizName}</span>
-                                  <span className="quiz-item-count" aria-hidden="true" title={`${questionCount} question${questionCount === 1 ? '' : 's'}`}>{questionCount}</span>
-                                </button>
+                                <li key={quizId}>
+                                  <button
+                                    type="button"
+                                    className={`quiz-item ${activeQuiz === quizId ? 'active' : ''}`}
+                                    aria-current={activeQuiz === quizId ? 'page' : undefined}
+                                    aria-label={`${quizName}, ${questionCount} question${questionCount === 1 ? '' : 's'}`}
+                                    onClick={() => handleQuizClick(folder._id, quizId)}
+                                  >
+                                    <span className="quiz-item-name" title={quizName}>{quizName}</span>
+                                    <span className="quiz-item-count" aria-hidden="true" title={`${questionCount} question${questionCount === 1 ? '' : 's'}`}>{questionCount}</span>
+                                  </button>
+                                </li>
                               );
                             })}
+                            </ul>
                             
                             <button 
                               className={`quiz-add-button ${creatingQuizForFolder === folder._id ? 'loading' : ''}`}
                               onClick={() => handleAddQuiz(folder._id)}
                               disabled={creatingQuizForFolder === folder._id}
                             >
-                              {creatingQuizForFolder === folder._id ? (
+                              {creatingQuizForFolder === folder._id && (
                                 <div className="spinner-mini"></div>
-                              ) : (
-                                <Plus size={16} />
                               )}
+                              <span>Add Quiz<span className="generation-visually-hidden"> ({folder.name})</span></span>
                             </button>
                           </div>
                       )}
-                    </div>
-                ))
+                    </li>
+                ))}
+                </ul>
             )}
           </div>
 
@@ -445,7 +455,7 @@ const Sidebar = ({ isOpen = false, onClose, collapsed = false, onToggleCollapse 
               <span>{reduxUser?.displayName || reduxUser?.cwlId || 'User Account'}</span>
             </div>
           </div>
-        </div>
+        </header>
 
         <CreateCourseModal
             isOpen={showCreateModal}

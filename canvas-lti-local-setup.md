@@ -2,6 +2,8 @@
 
 This document records the errors encountered when setting up the TLEF-CREATE LTI 1.3 integration with a local Canvas (`canvas-lms-docker`) instance, and the exact fix for each one.
 
+> **Note:** the LTI tool used to run on its own port (7737). It is now served by the main server under `/lti`, so `http://localhost:7737/…` in the history below corresponds to `http://localhost:8051/lti/…` today. The Final Working Configuration section uses the current URLs.
+
 ---
 
 ## Overview of the Flow
@@ -105,20 +107,11 @@ Then set `LTI_PUBLIC_URL=http://localhost:7737` in `.env` (so future module item
 
 ### 5. LTI tool not found via Canvas external_tools API
 
-**Symptom:** The backend calls `GET /api/v1/courses/:id/external_tools` to find the LTI tool before creating a module item, but the tool is not returned — even though it is installed at the account level.
+**Symptom:** Export fails with "The CREATE LTI tool is not available in this Canvas course" (`CANVAS_LTI_TOOL_UNAVAILABLE`).
 
-**Cause:** Canvas's course-level external tools API does not return LTI 1.3 tools installed at the account level in all configurations.
+**Cause:** The backend calls `GET /api/v1/courses/:id/external_tools?include_parents=true` to find the LTI tool before creating a module item. That listing includes tools installed on the course and on its parent accounts, so the tool has not been installed anywhere above the course. CREATE does not install the tool itself; its OAuth key deliberately has no tool-installation scope.
 
-**Fix (in `canvasApiService.js`):** Fall back to auto-installing the tool via client ID if it's not found in either course-level or account-level lookups:
-
-```js
-const installed = await canvasRequest(userId, `/courses/${courseId}/external_tools`, {
-  method: 'POST',
-  body: JSON.stringify({ client_id: ltiClientId })
-});
-```
-
-Canvas responds with the installed tool's `id`, which is then used for creating the `ExternalTool` module item.
+**Fix:** As a Canvas admin, install the tool at the account level so every course can see it: **Admin → (account) → Settings → Apps → View App Configurations → + App**, choose **By Client ID**, and enter the LTI Developer Key's client ID (`LTI_CLIENT_ID`). Make sure the LTI Developer Key is set to **On** first. Then retry the export.
 
 ---
 
@@ -131,7 +124,7 @@ Canvas responds with the installed tool's `id`, which is then used for creating 
 **Fix:** Switch the Developer Key's JWK method from **Public JWK URL** to **Paste Public JWK**, and paste the static JWK JSON directly. Retrieve the JWK from our server:
 
 ```bash
-curl http://localhost:7737/keys
+curl http://localhost:8051/lti/keys
 ```
 
 Copy the result and paste it into the Canvas Developer Key editor under **Paste Public JWK**.
@@ -143,7 +136,7 @@ Copy the result and paste it into the Canvas Developer Key editor under **Paste 
 ### `.env` (tlef-create)
 ```env
 LTI_CLIENT_ID=10000000000002
-LTI_PUBLIC_URL=http://localhost:7737
+LTI_PUBLIC_URL=http://localhost:8051/lti
 CANVAS_BASE_URL=http://localhost
 CANVAS_CLIENT_ID=10000000000001
 CANVAS_CLIENT_SECRET=<your-canvas-secret>
@@ -162,12 +155,12 @@ default: &default
 - **Key type:** LTI Key
 - **Redirect URIs:**
   ```
-  http://localhost:7737/
-  http://localhost:7737/login
+  http://localhost:8051/lti/
+  http://localhost:8051/lti/login
   ```
-- **Target Link URI:** `http://localhost:7737/`
-- **OpenID Connect Initiation URL:** `http://localhost:7737/login`
-- **JWK Method:** Paste Public JWK (from `curl http://localhost:7737/keys`)
+- **Target Link URI:** `http://localhost:8051/lti/`
+- **OpenID Connect Initiation URL:** `http://localhost:8051/lti/login`
+- **JWK Method:** Paste Public JWK (from `curl http://localhost:8051/lti/keys`)
 
 ### After any Canvas reset
 If you reset or re-create the Canvas Docker environment, run these steps:

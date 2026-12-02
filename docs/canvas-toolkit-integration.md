@@ -66,7 +66,7 @@ A local Canvas instance can continue to use `CANVAS_BASE_URL=http://localhost` a
 
 4. Exporting a playable CREATE activity also requires a separate **LTI Developer Key and tool installation**. Configure `LTI_CLIENT_ID`, `LTI_PUBLIC_URL`, and the other LTI settings. The OAuth client ID and LTI client ID serve different purposes. Canvas and learners' browsers must be able to reach the public HTTPS address; do not use localhost in a hosted deployment.
 
-   The LTI server listens on `LTI_PORT` (7737 by default). In a hosted deployment, reverse proxy a public HTTPS LTI host to that port. Set the Canvas LTI Key's OpenID Connect initiation URL, Target Link URI, Redirect URI, and Public JWK URL to `<LTI_PUBLIC_URL>/login`, `<LTI_PUBLIC_URL>/`, `<LTI_PUBLIC_URL>/`, and `<LTI_PUBLIC_URL>/keys`, respectively. Set a random `LTI_KEY` and set `H5P_ASSETS_URL` to the public origin of CREATE's main API. The public `/keys` endpoint must return JSON with a `keys` array, not CREATE's frontend HTML.
+   The LTI tool is served by the main CREATE server under `/lti`, so it needs no separate port or hostname: set `LTI_PUBLIC_URL` to `<CREATE public origin>/lti` (for example `https://create.apps.ltic.ubc.ca/lti`, or `http://localhost:8051/lti` locally). Set the Canvas LTI Key's OpenID Connect initiation URL, Target Link URI, Redirect URI, and Public JWK URL to `<LTI_PUBLIC_URL>/login`, `<LTI_PUBLIC_URL>/`, `<LTI_PUBLIC_URL>/`, and `<LTI_PUBLIC_URL>/keys`, respectively. Set a random `LTI_KEY` and set `H5P_ASSETS_URL` to the public origin of CREATE's main API. The public `/keys` endpoint must return JSON with a `keys` array, not CREATE's frontend HTML.
 
    For Instructure-hosted Canvas, OAuth and REST APIs continue to use the institution's Canvas domain. Configure LTI registration with Canvas's shared issuer and SSO/JWKS endpoints. Self-hosted Canvas uses its own instance endpoints.
 
@@ -87,11 +87,11 @@ url:POST|/api/v1/courses/:course_id/modules
 url:POST|/api/v1/courses/:course_id/pages
 url:POST|/api/v1/courses/:course_id/modules/:module_id/items
 url:GET|/api/v1/courses/:course_id/external_tools
-url:GET|/api/v1/accounts/:account_id/external_tools
-url:POST|/api/v1/courses/:course_id/external_tools
 ```
 
-The final tool-installation scope was missing from the older implementation. Existing connections need to be reauthorized if they lack a newly required scope. Canvas role permissions still apply; if instructors cannot install a tool, a Canvas administrator must install it first.
+CREATE finds the LTI tool through the course's external tools listing with `include_parents=true`, which also returns tools installed on parent accounts. It does not install the tool itself, so a Canvas administrator must install the LTI tool at the account level (or in each course) before instructors can export. If the tool is missing, export fails with `CANVAS_LTI_TOOL_UNAVAILABLE`.
+
+Older versions also requested `GET /api/v1/accounts/:account_id/external_tools` and `POST /api/v1/courses/:course_id/external_tools`; both can be removed from the Developer Key. Existing tokens keep the scopes they were granted until the user reconnects.
 
 Existing database records need no bulk migration. Old tokens remain readable and refreshable; new authorizations save the Canvas user ID. Connecting to a different Canvas domain requires a new authorization. If Canvas returns no refresh token during reauthorization, the old refresh token is kept only when the Canvas user is confirmed to be the same person. Records with unknown identity are not reused across accounts.
 

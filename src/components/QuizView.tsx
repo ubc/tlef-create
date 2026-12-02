@@ -14,11 +14,13 @@ import { clearObjectives } from '../store/slices/learningObjectiveSlice';
 import { usePubSub } from '../hooks/usePubSub';
 import { LearningObjectiveData } from './generation/generationTypes';
 import { normalizeLearningObjectiveData } from '../utils/learningObjectiveState';
-import WorkflowStepper, { WorkflowStep } from './workflow/WorkflowStepper';
+import { WorkflowStep, WorkflowTabs } from './workflow/WorkflowStepper';
 import '../styles/components/QuizView.css';
 
 type WorkflowTab = 'materials' | 'objectives' | 'generation' | 'review' | 'preview';
 type TabType = WorkflowTab | 'coverage';
+
+const WORKFLOW_TAB_PREFIX = 'quiz-workflow';
 
 const QuizView = () => {
   const { courseId, quizId } = useParams();
@@ -226,44 +228,49 @@ const QuizView = () => {
     {
       id: 'materials',
       label: 'Sources',
-      detail: materialsReady ? `Ready · ${readyAssignedCount} assigned` : failedAssignedCount > 0 ? `${failedAssignedCount} failed · check sources` : assignedMaterials.length > 0 ? 'Checking or processing sources' : 'Start here · assign sources',
       state: materialsReady ? 'complete' : failedAssignedCount > 0 ? 'attention' : 'available'
     },
     {
       id: 'objectives',
       label: 'Objectives',
-      detail: learningObjectives.length > 0 ? `Ready · ${learningObjectives.length} LOs` : 'Create measurable outcomes',
       state: learningObjectives.length > 0 ? 'complete' : assignedMaterials.length > 0 ? 'available' : 'blocked',
       disabled: !canProceed('objectives')
     },
     {
       id: 'generation',
       label: 'Generate',
-      detail: questionCount > 0
-        ? `Complete · ${questionCountLabel}`
-        : currentQuiz.progress?.planGenerated
-          ? 'Question plan ready'
-          : 'Choose format and question mix',
       state: questionCount > 0 ? 'complete' : canProceed('generation') ? 'available' : 'blocked',
       disabled: !canProceed('generation')
     },
     {
       id: 'review',
       label: 'Review',
-      detail: questionCount > 0 ? `Optional · ${questionCountLabel}` : 'Waiting for questions',
-      state: canProceed('review') ? 'available' : 'blocked',
+      state: questionCount > 0 && currentQuiz.progress?.reviewCompleted
+        ? 'complete'
+        : questionCount > 0
+          ? 'attention'
+          : canProceed('review') ? 'available' : 'blocked',
       disabled: !canProceed('review')
     },
     {
       id: 'preview',
       label: 'Preview',
-      detail: questionCount > 0 ? 'Preview and choose delivery' : 'Waiting for questions',
       state: questionCount > 0 ? 'available' : 'blocked',
       disabled: !canProceed('preview')
     }
   ];
 
   const hasReviewContext = activeTab === 'review' && questionCount > 0;
+  const getWorkflowTabId = (stepId: string) => `${WORKFLOW_TAB_PREFIX}-tab-${stepId}`;
+  // Review and Preview share one panel (ReviewEdit switches mode).
+  const getWorkflowPanelId = (stepId: string) =>
+    `${WORKFLOW_TAB_PREFIX}-panel-${stepId === 'preview' ? 'review' : stepId}`;
+  const tabPanelProps = (stepId: WorkflowTab) => ({
+    role: 'tabpanel' as const,
+    id: getWorkflowPanelId(stepId),
+    'aria-labelledby': getWorkflowTabId(stepId === 'review' && activeTab === 'preview' ? 'preview' : stepId)
+  });
+
   const activeWorkflowStep = activeTab === 'coverage' ? lastWorkflowTab : activeTab;
   const coverageRefreshKey = learningObjectives
     .map(objective => `${objective._id}:${objective.text}`)
@@ -385,17 +392,18 @@ const QuizView = () => {
         </div>
 
         <div className={hasReviewContext && showWorkspaceContext ? 'quiz-workspace quiz-workspace-with-context' : 'quiz-workspace'}>
-        <WorkflowStepper
+        <WorkflowTabs
           steps={workflowSteps}
-          activeStepId={activeWorkflowStep}
+          selectedStepId={activeTab === 'coverage' ? null : activeTab}
           ariaLabel="Quiz creation steps"
+          getTabId={getWorkflowTabId}
+          getPanelId={getWorkflowPanelId}
           onStepSelect={(stepId) => handleTabChange(stepId as WorkflowTab)}
-          compact
         />
 
         <div className="quiz-content">
           {/* Keep all components mounted, use CSS to show/hide */}
-          <div style={{ display: activeTab === 'materials' ? 'block' : 'none' }}>
+          <div {...tabPanelProps('materials')} style={{ display: activeTab === 'materials' ? 'block' : 'none' }}>
             <MaterialAssignment
                 courseId={courseId!}
                 assignedMaterials={assignedMaterials}
@@ -416,7 +424,7 @@ const QuizView = () => {
             />
           </div>
 
-          <div style={{ display: activeTab === 'objectives' ? 'block' : 'none' }}>
+          <div {...tabPanelProps('objectives')} style={{ display: activeTab === 'objectives' ? 'block' : 'none' }}>
             <LearningObjectives
                 assignedMaterials={assignedMaterials}
                 materialReadiness={assignedMaterialReadiness}
@@ -442,7 +450,7 @@ const QuizView = () => {
             />
           </div>
 
-          <div style={{ display: activeTab === 'generation' ? 'block' : 'none' }}>
+          <div {...tabPanelProps('generation')} style={{ display: activeTab === 'generation' ? 'block' : 'none' }}>
             <QuestionGeneration
                 key={quizId}
                 isActive={activeTab === 'generation'}
@@ -455,7 +463,7 @@ const QuizView = () => {
             />
           </div>
 
-          <div style={{ display: activeTab === 'review' || activeTab === 'preview' ? 'block' : 'none' }}>
+          <div {...tabPanelProps('review')} style={{ display: activeTab === 'review' || activeTab === 'preview' ? 'block' : 'none' }}>
             <ReviewEdit
                 quizId={quizId!}
                 learningObjectives={learningObjectives}

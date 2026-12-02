@@ -43,6 +43,18 @@ function reviewError(message, cause, reason) {
   return error;
 }
 
+const ASSESSMENT_CRITERIA_FIELDS = ['rubric', 'criteria', 'assessmentCriteria', 'keywords', 'sampleAnswer', 'points', 'pointWeights', 'weights', 'scoring'];
+const present = value => value !== undefined && value !== null && value !== ''
+  && !(Array.isArray(value) && value.length === 0)
+  && !(typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 0);
+// Criteria or point weights the reviewer could actually judge, at either level
+// of the draft or on an individual option.
+export function hasAssessmentCriteria(question) {
+  const holders = [question, question?.content, ...(Array.isArray(question?.content?.options) ? question.content.options : [])];
+  return holders.some(holder => holder && typeof holder === 'object'
+    && ASSESSMENT_CRITERIA_FIELDS.some(field => present(holder[field])));
+}
+
 // An independent pass checks the learner-action contract as well as the answer.
 // It may repair explanations, but cannot silently change the answer or options.
 // Human review remains necessary: a second model pass is not a proof of truth.
@@ -98,7 +110,7 @@ export async function reviewQuestionFeedback(question, { questionType, relevantC
       'Write explanation and every rationale directly for the learner: explain the concept, evidence, or solution. Do not describe your review, evaluate the draft, or discuss whether its distractors are well designed. Put review observations only in issues. This is a writing instruction, not a ban on course terminology such as a historical draft or an options contract.',
       'For every numerical derivation you use to write feedback, return a calculations entry with expression only. The application computes the numeric result and appends the checked equation; do not compute or return a result field yourself. Show rounded learner-facing results with an approximation sign (≈), not an exact equality. Match the precision requested in the question when evaluating answer choices.',
       'This applies to the overall explanation and to each option, including hypothetical explanations of how a distractor could arise. The expression must use the stated inputs, force directions and units appropriately. Never invent a derivation merely to explain an incorrect number; it is enough to say it does not follow from the supplied operations.',
-      'Expressions support only numbers, decimal points, parentheses, unary minus and + - * / (or × ÷). Use standard arithmetic; keep units in the prose. The application independently computes each declared expression and refuses division by zero, unsupported syntax and false explicit equalities in prose. Do not encode symbolic algebra, percentages or course-specific nonstandard operators as standard arithmetic.',
+      'Expressions support only numbers, decimal points, parentheses, unary minus and + - * / (or × ÷). Use standard arithmetic; keep units in the prose. The application independently computes each declared expression and refuses division by zero and false explicit equalities in prose. Expressions in unsupported syntax are discarded unchecked and never shown, so do not use calculations for comparisons, symbols or named facts. Do not encode symbolic algebra, percentages or course-specific nonstandard operators as standard arithmetic.',
       'Put the derivation in calculations; the application appends its checked equation to the explanation or rationale. Keep the surrounding prose qualitative and consistent with that equation. Return [] when no supported arithmetic calculation is asserted. An empty array does not mean the mathematics has been verified; do not claim that it has. Honor hypothetical premises without changing ordinary arithmetic unless a different operation is explicitly defined, in which case explain that rule in prose.',
       'Merely citing or comparing source numbers is not an arithmetic derivation. Do not create constant identities such as 5 = 5; use calculations: [] for plain numerical facts or comparisons.',
       // Everything above is stable and sent as cacheable instructions; the
@@ -144,7 +156,9 @@ export async function reviewQuestionFeedback(question, { questionType, relevantC
   if (review.contentIsValid !== true || review.answerIsCorrect !== true) {
     throw rejected('The answer did not pass the quality check. Please refine the instructions and regenerate this question.', undefined, 'ANSWER_INVALID');
   }
-  if (review.rubricIsAppropriate !== true) {
+  // A rubric verdict only means something when the draft carries criteria to
+  // judge. Ordinary keyed MC has none, so a "false" there is reviewer noise.
+  if (review.rubricIsAppropriate !== true && hasAssessmentCriteria(question)) {
     throw rejected('The assessment criteria did not match the teaching task. No question was saved.', undefined, 'RUBRIC_INVALID');
   }
   const validText = value => typeof value === 'string' && value.trim().length > 0 && value.length <= 12000;
