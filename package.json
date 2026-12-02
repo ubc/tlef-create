@@ -142,6 +142,6 @@
   },
   "overrides": {
     "moment-timezone": "^0.6.5",
-    "htmlparser2": "^10.1.0"
+    "htmlparser2": "$htmlparser2"
   }
 }
