@@ -287,6 +287,29 @@
         border-bottom: 0;
     }
 
+    /* Tabs variant has no <ol>/<li>: stack the buttons themselves. */
+    .quiz-view-workspace .workflow-tabs {
+        grid-auto-flow: row;
+        grid-auto-columns: auto;
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .quiz-view-workspace .workflow-tabs .workflow-step-button {
+        min-height: 56px;
+        border-right: 0;
+        border-bottom: 1px solid var(--color-border);
+        border-left: 3px solid transparent;
+    }
+
+    .quiz-view-workspace .workflow-tabs .workflow-step-button:last-child {
+        border-bottom: 0;
+    }
+
+    .quiz-view-workspace .workflow-tabs .workflow-step-button[data-state='current'] {
+        border-bottom-color: var(--color-border);
+        border-left-color: var(--color-primary);
+    }
+
     .quiz-view-workspace .quiz-content {
         min-width: 0;
     }
